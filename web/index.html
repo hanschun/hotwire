@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <title>Hotwire</title>
+<link rel="icon" href="data:,">
 <style>
 html,body{margin:0;height:100%;background:#12161c;color:#e7eef3;font:600 14px/1.3 system-ui;overflow:hidden;overscroll-behavior:none}
 canvas{display:block;position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;touch-action:none;outline:none;-webkit-user-select:none;user-select:none}
@@ -12,16 +13,22 @@ canvas{display:block;position:fixed;inset:0;width:100vw;height:100vh;height:100d
 #zones .act{right:0;top:0;width:50%;height:50%;border-left:1px dashed rgba(255,255,255,.25);border-bottom:1px dashed rgba(255,255,255,.25)}
 #zones .brake{right:0;bottom:0;width:50%;height:50%;border-left:1px dashed rgba(255,255,255,.25)}
 #keys{top:auto;bottom:12px;padding:0 16px;text-align:center;color:rgba(255,255,255,.6);text-shadow:0 1px 2px #000}
-#status{position:fixed;left:12px;top:8px;color:#ffc3b5}
+#status{position:fixed;left:12px;bottom:8px;color:#ffc3b5}
+#hud{position:fixed;top:max(12px,env(safe-area-inset-top));left:max(12px,env(safe-area-inset-left));display:flex;align-items:baseline;gap:10px;padding:8px 12px;border-radius:10px;background:rgba(16,20,28,.62);color:#fff;pointer-events:none;font-variant-numeric:tabular-nums;text-shadow:0 1px 2px #000}
+#hud b{font-size:clamp(20px,5vw,30px);line-height:1}#hud small{font-size:11px;letter-spacing:.1em;text-transform:uppercase;opacity:.7}#hud span{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#ffd166}
 </style>
 <canvas tabindex="0" aria-label="Hotwire: WASD or arrows move and steer, Space is the handbrake, E or Enter gets in or out of a car. On a touch screen drag on the left half to move, tap the top right to get in or out, hold the bottom right for the handbrake."></canvas>
 <div id="zones" aria-hidden="true"><div class="stick">Drag to move / drive</div><div class="act">Tap: in / out</div><div class="brake">Hold: handbrake</div></div>
 <div id="keys">WASD / arrows move &middot; Space handbrake &middot; E or Enter: get in / out</div>
+<div id="hud" aria-live="off"><b id="speed">0</b><small>km/h</small><span id="mode">On foot</span></div>
 <div id="status" role="alert"></div>
 <script type="module">
 import { open } from './host.mjs';
 const canvas = document.querySelector('canvas'), status = document.querySelector('#status');
-window.game = open(canvas, { onError: message => { status.textContent = message; } })
+const MODES = ['On foot', 'Coupe', 'Sedan', 'Taxi'], speed = document.querySelector('#speed'), mode = document.querySelector('#mode');
+// The readout is the world's own: speed in tenths of a tile a second, shown as a speed.
+const show = value => { speed.textContent = Math.round(value.speed * 1.2); mode.textContent = MODES[value.mode] ?? ''; };
+window.game = open(canvas, { onPublish(name, value) { if (name === 'readout' && value) show(value); }, onError: message => { status.textContent = message; } })
   .then(game => { canvas.focus(); return game; })
   .catch(error => { status.textContent = String(error); throw error; });
 </script></html>

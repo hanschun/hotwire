@@ -4,7 +4,7 @@
 use crate::car::Car;
 use crate::city::{self, art};
 use crate::intent::{Touch, Zone};
-use crate::{pose, Player, ON_FOOT};
+use crate::{pose, Player, Readout, ON_FOOT};
 use exact_game_2d::{Blend, Shape, Sprite, Sprites};
 use exact_game_camera::Follow;
 use exact_game_core::math::{Vec2, Vec3};
@@ -12,6 +12,9 @@ use exact_game_core::*;
 use exact_game_render_core::Place;
 use exact_game_tiles::{Layer, TileLayer, Tiles};
 use exact_game_web::Renderer;
+
+/// The readout the page shows.
+pub const READOUT: Publication<Readout> = Publication::named("readout");
 
 /// Tiles of view height on foot, and the most the view widens by at speed.
 const BASE_HEIGHT: f32 = 16.0;
@@ -30,6 +33,7 @@ pub fn present(read: &Read, present: &mut Present) {
     present.global(|out| {
         let layer = out.resource::<Layer>(read);
         out.instance("city").look(TileLayer::new(&layer));
+        out.look(Publish::new(READOUT, &readout(read)));
     });
     present.each::<Car>(read, |_, car, out| {
         out.look(
@@ -57,6 +61,20 @@ pub fn present(read: &Read, present: &mut Present) {
             );
         }
     });
+}
+
+/// What the page's readout shows now.
+fn readout(read: &Read) -> Readout {
+    let mut players = read.query::<&Player>();
+    let Some((_, player)) = players.iter().next() else {
+        return Readout::default();
+    };
+    let mut cars = read.query::<&Car>();
+    let driven = cars.iter().find(|(_, car)| car.id == player.car);
+    Readout {
+        speed: (player.speed * 10.0) as u32,
+        mode: driven.map_or(0, |(_, car)| car.model + 1),
+    }
 }
 
 pub fn view(read: &Read, view: &mut ViewTick) {
@@ -92,6 +110,17 @@ pub fn view(read: &Read, view: &mut ViewTick) {
     }
 }
 
+/// `centre` held so a view `half` wide either side of it stays on the map, or the map's
+/// middle where the view is wider than the map.
+fn inside(centre: f32, half: f32) -> f32 {
+    let size = city::SIZE as f32;
+    if half * 2.0 >= size {
+        size * 0.5
+    } else {
+        centre.max(half).min(size - half)
+    }
+}
+
 /// A [`Follow`] camera whose lens widens with the speed of what it follows.
 #[derive(Clone)]
 pub struct ChaseCam {
@@ -124,7 +153,12 @@ impl Rig for ChaseCam {
         let want = (BASE_HEIGHT + speed * ZOOM_PER_SPEED).min(MAX_HEIGHT);
         let settling = (want - self.height).abs() > 0.001;
         self.height += (want - self.height) * ZOOM_EASE;
-        let camera = Camera::new(shot.camera.pose, Lens::orthographic(self.height));
+        let mut pose = shot.camera.pose;
+        let half_height = self.height * 0.5;
+        let half_width = half_height * at.size.width / at.size.height;
+        pose.translation.x = inside(pose.translation.x, half_width);
+        pose.translation.y = inside(pose.translation.y, half_height);
+        let camera = Camera::new(pose, Lens::orthographic(self.height));
         Shot::new(camera, shot.cut, shot.moving || settling)
     }
 

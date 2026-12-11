@@ -118,7 +118,7 @@ pub fn hits_wall(layer: &Layer, pos: Vec2, heading: f32) -> bool {
 }
 
 fn toward_zero(v: f32, by: f32) -> f32 {
-    v - v.clamp(-by, by)
+    v - v.max(-by).min(by)
 }
 
 /// Advances one car one tick; `driver` is what the player asks of it, if anyone drives it.
@@ -155,7 +155,7 @@ pub fn step(car: &mut Car, driver: Option<Intent>, layer: &Layer) {
         }
         None => along = toward_zero(along, 7.0 * DT),
     }
-    along = along.clamp(-model.top * 0.4, model.top);
+    along = along.max(-model.top * 0.4).min(model.top);
     across -= across * (grip * DT).min(1.0);
     car.vel = ahead * along + side * across;
 

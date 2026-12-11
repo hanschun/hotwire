@@ -74,21 +74,23 @@ fn clamp_unit(v: Vec2) -> Vec2 {
 /// Desktop: WASD and the arrows move, Space brakes hard, E or Enter acts.
 pub fn bindings() -> Bindings {
     let mut bindings = Bindings::new();
-    let axis = AxisConfig::new(0.0, 1.0).expect("the unit axis is valid");
+    let axis = AxisConfig::new(0.0, 1.0).unwrap_or_else(|_| panic!("the unit axis is valid"));
     for keys in [
         ["KeyW", "KeyS", "KeyA", "KeyD"],
         ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"],
     ] {
         bindings
             .bind_composite(Player(0), "move", keys, axis)
-            .expect("the move keys are distinct");
+            .unwrap_or_else(|_| panic!("the move keys are distinct"));
     }
     for (action, key) in [("handbrake", "Space"), ("act", "KeyE"), ("act", "Enter")] {
         bindings
             .bind_action(Player(0), action, key)
-            .expect("the action keys are distinct");
+            .unwrap_or_else(|_| panic!("the action keys are distinct"));
     }
-    bindings.validate().expect("valid bindings");
+    bindings
+        .validate()
+        .unwrap_or_else(|_| panic!("valid bindings"));
     bindings
 }
 

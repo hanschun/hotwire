@@ -37,6 +37,9 @@ pub struct Args {
     pub paused: bool,
 }
 
+/// The actions the page's controls can press.
+pub const ACTIONS: [&str; 2] = ["act", "handbrake"];
+
 /// The player: where, which way they face, the car they drive and how fast it goes.
 #[derive(Clone, Copy, Debug, PartialEq, Data)]
 pub struct Player {
@@ -44,6 +47,14 @@ pub struct Player {
     pub facing: f32,
     pub car: u8,
     pub speed: f32,
+}
+
+/// What the page's readout shows: speed in tenths of a tile a second, and what the
+/// player is in: 0 on foot, else 1 coupe, 2 sedan, 3 taxi.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
+pub struct Readout {
+    pub speed: u32,
+    pub mode: u8,
 }
 
 components! {
@@ -81,6 +92,7 @@ impl Game for TheGame {
             .list(exact_game_2d::list())
             .list(exact_game_render_core::list())
             .list(exact_game_tiles::list())
+            .list(publish::list())
             .paged::<Layer>()
     }
 
@@ -237,5 +249,7 @@ impl WebGame for TheGame {
 
 #[cfg(target_arch = "wasm32")]
 exact_game_web::export!(TheGame);
+#[cfg(target_arch = "wasm32")]
+exact_game_web::export_bridge!();
 #[cfg(target_arch = "wasm32")]
 exact_game_web::export_devices!(bindings());
