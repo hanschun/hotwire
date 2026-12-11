@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Hotwire</title>
+<style>
+html,body{margin:0;height:100%;background:#12161c;color:#e7eef3;font:600 14px/1.3 system-ui;overflow:hidden;overscroll-behavior:none}
+canvas{display:block;position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;touch-action:none;outline:none;-webkit-user-select:none;user-select:none}
+#zones,#keys{position:fixed;inset:0;pointer-events:none}
+#zones{display:none}
+@media (pointer:coarse){#zones{display:block}#keys{display:none}}
+#zones div{position:absolute;display:flex;align-items:center;justify-content:center;text-align:center;color:rgba(255,255,255,.55);letter-spacing:.08em;text-transform:uppercase;font-size:12px}
+#zones .stick{left:0;top:0;width:50%;height:100%}
+#zones .act{right:0;top:0;width:50%;height:50%;border-left:1px dashed rgba(255,255,255,.25);border-bottom:1px dashed rgba(255,255,255,.25)}
+#zones .brake{right:0;bottom:0;width:50%;height:50%;border-left:1px dashed rgba(255,255,255,.25)}
+#keys{top:auto;bottom:12px;padding:0 16px;text-align:center;color:rgba(255,255,255,.6);text-shadow:0 1px 2px #000}
+#status{position:fixed;left:12px;top:8px;color:#ffc3b5}
+</style>
+<canvas tabindex="0" aria-label="Hotwire: WASD or arrows move and steer, Space is the handbrake, E or Enter gets in or out of a car. On a touch screen drag on the left half to move, tap the top right to get in or out, hold the bottom right for the handbrake."></canvas>
+<div id="zones" aria-hidden="true"><div class="stick">Drag to move / drive</div><div class="act">Tap: in / out</div><div class="brake">Hold: handbrake</div></div>
+<div id="keys">WASD / arrows move &middot; Space handbrake &middot; E or Enter: get in / out</div>
+<div id="status" role="alert"></div>
+<script type="module">
+import { open } from './host.mjs';
+const canvas = document.querySelector('canvas'), status = document.querySelector('#status');
+window.game = open(canvas, { onError: message => { status.textContent = message; } })
+  .then(game => { canvas.focus(); return game; })
+  .catch(error => { status.textContent = String(error); throw error; });
+</script></html>
