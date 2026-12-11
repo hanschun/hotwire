@@ -27,8 +27,12 @@ pub struct Model {
     pub grip: f32,
 }
 
-/// Sports coupe, family sedan, taxi: the model's number is its atlas cell's offset.
-pub const MODELS: [Model; 3] = [
+/// The police cruiser's model.
+pub const POLICE: u8 = 3;
+
+/// Sports coupe, family sedan, taxi, police cruiser: the model's number is its atlas cell's
+/// offset.
+pub const MODELS: [Model; 4] = [
     Model {
         top: 15.0,
         accel: 12.0,
@@ -46,6 +50,12 @@ pub const MODELS: [Model; 3] = [
         accel: 9.0,
         turn: 2.4,
         grip: 8.5,
+    },
+    Model {
+        top: 14.0,
+        accel: 11.0,
+        turn: 2.9,
+        grip: 9.0,
     },
 ];
 
@@ -175,8 +185,8 @@ pub fn step(car: &mut Car, driver: Option<Intent>, layer: &Layer) {
     }
 }
 
-/// Bumps two cars apart if their test points touch.
-pub fn bump(a: &mut Car, b: &mut Car, layer: &Layer) {
+/// Bumps two cars apart if their test points touch; true when they did.
+pub fn bump(a: &mut Car, b: &mut Car, layer: &Layer) -> bool {
     for pa in Car::points(a.pos, a.heading) {
         for pb in Car::points(b.pos, b.heading) {
             let d = pa - pb;
@@ -197,7 +207,8 @@ pub fn bump(a: &mut Car, b: &mut Car, layer: &Layer) {
             if !hits_wall(layer, b.pos - push, b.heading) {
                 b.pos -= push;
             }
-            return;
+            return true;
         }
     }
+    false
 }

@@ -1,10 +1,20 @@
 {
   "hotwire-nightly": {
     "total": 221650,
-    "grow": []
+    "grow": [
+      {
+        "bytes": 8943,
+        "for": "milestone 2: street traffic, pedestrians, police and the wanted HUD"
+      }
+    ]
   },
   "hotwire-stable": {
     "total": 248796,
-    "grow": []
+    "grow": [
+      {
+        "bytes": 9943,
+        "for": "milestone 2: street traffic, pedestrians, police and the wanted HUD"
+      }
+    ]
   }
 }

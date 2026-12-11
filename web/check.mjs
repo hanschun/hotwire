@@ -12,7 +12,16 @@ const shots = resolve(game, 'target/shots');
 const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true };
 const DESKTOP = { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 };
 const wait = ms => new Promise(done => setTimeout(done, ms));
-const hud = async page => ({ mode: await page.locator('#mode').textContent(), speed: Number(await page.locator('#speed').textContent()) });
+const hud = async page => ({ mode: await page.locator('#mode').textContent(), speed: Number(await page.locator('#speed').textContent()), wanted: Number(await page.locator('#stars').getAttribute('data-wanted')), score: Number(await page.locator('#score').textContent()) });
+/** The law's HUD: stars and score inside the screen, out of the finger's way. */
+async function assertLaw(page, size) {
+  for (const id of ['#law', '#busted']) assert.equal(await page.locator(id).evaluate(e => getComputedStyle(e).pointerEvents), 'none', `${id} takes touches`);
+  const box = await page.locator('#law').boundingBox();
+  assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `the stars ${JSON.stringify(box)} are not inside the screen`);
+  const now = await hud(page);
+  assert(now.wanted >= 0 && now.wanted <= 3 && (await page.locator('#stars').textContent()).length === 3, `the stars read ${JSON.stringify(now)}`);
+  return { wanted: now.wanted, score: now.score };
+}
 async function modeIs(page, mode) {
   try {
     await page.waitForFunction(mode => document.querySelector('#mode').textContent === mode, mode, { timeout: 6000 });
@@ -64,6 +73,7 @@ async function phone(browser, origin, profile) {
   const { page, errors } = await open(browser, origin, PHONE);
   try {
     assert.equal((await hud(page)).mode, 'On foot');
+    const law = await assertLaw(page, PHONE.viewport);
     const box = await page.locator('#hud').boundingBox(), size = PHONE.viewport;
     assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `the HUD ${JSON.stringify(box)} is not inside the phone's screen`);
     assert.equal(await page.locator('#hud').evaluate(hud => getComputedStyle(hud).pointerEvents), 'none');
@@ -85,7 +95,7 @@ async function phone(browser, origin, profile) {
     await page.screenshot({ path: resolve(shots, `phone-${profile}.png`) });
     const city = await assertCity(page, `phone ${profile}`);
     assert.deepEqual(errors, [], 'the page logged errors');
-    return { entered: 'Coupe', topSpeed: moving.speed, ...city };
+    return { entered: 'Coupe', topSpeed: moving.speed, law, ...city };
   } finally {
     await page.close();
   }
@@ -95,6 +105,7 @@ async function desktop(browser, origin, profile) {
   const { page, errors } = await open(browser, origin, DESKTOP);
   try {
     assert.equal(await page.locator('#zones').isVisible(), false, 'the touch zones show on a desktop');
+    const law = await assertLaw(page, DESKTOP.viewport);
     await page.focus('canvas');
     await page.keyboard.down('KeyD');
     await wait(350);
@@ -110,7 +121,7 @@ async function desktop(browser, origin, profile) {
     await page.screenshot({ path: resolve(shots, `desktop-${profile}.png`) });
     const city = await assertCity(page, `desktop ${profile}`);
     assert.deepEqual(errors, [], 'the page logged errors');
-    return { entered: 'Coupe', topSpeed: moving.speed, ...city };
+    return { entered: 'Coupe', topSpeed: moving.speed, law, ...city };
   } finally {
     await page.close();
   }

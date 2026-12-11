@@ -34,7 +34,29 @@ pub mod art {
     pub const COUPE: u16 = 21;
     pub const SEDAN: u16 = 22;
     pub const TAXI: u16 = 23;
-    pub const PLAYER: u16 = 24;
+    /// The police cruiser: lightbar dark, then its red and its blue frame.
+    pub const POLICE: u16 = 24;
+    pub const PLAYER: u16 = 27;
+    /// Three pedestrians' jackets, and a pedestrian knocked down.
+    pub const PED: u16 = 28;
+    pub const DOWNED: u16 = 31;
+}
+
+/// Roads each way across the map.
+pub const ROADS: i32 = 4;
+
+/// The middle line of road `k`, across x for a north-south road, across y for an east-west one.
+pub fn road_centre(k: u8) -> f32 {
+    (WATER + ROAD / 2 + PERIOD * i32::from(k)) as f32
+}
+
+/// A corner of block `(bx, by)`'s sidewalk ring, on the outer sidewalk tile, in line with
+/// the zebras.
+pub fn corner(bx: i32, by: i32, east: bool, north: bool) -> exact_game_core::math::Vec2 {
+    let edge = |b: i32, far: bool| {
+        (WATER + ROAD + PERIOD * b) as f32 + if far { BLOCK as f32 - 0.5 } else { 0.5 }
+    };
+    exact_game_core::math::Vec2::new(edge(bx, east), edge(by, north))
 }
 
 fn tile(cell: u16, solid: bool) -> Cell {
@@ -224,24 +246,66 @@ fn paint_coupe_stripe(canvas: &mut Canvas, cell: u16) {
     }
 }
 
-fn paint_player(canvas: &mut Canvas) {
-    let ellipse = |x: i32, y: i32, cx: i32, cy: i32, rx: i32, ry: i32| {
-        let (dx, dy) = (x - cx, y - cy);
-        dx * dx * ry * ry + dy * dy * rx * rx <= rx * rx * ry * ry
-    };
-    canvas.cell(art::PLAYER, |x, y| {
+fn ellipse(x: i32, y: i32, cx: i32, cy: i32, rx: i32, ry: i32) -> bool {
+    let (dx, dy) = (x - cx, y - cy);
+    dx * dx * ry * ry + dy * dy * rx * rx <= rx * rx * ry * ry
+}
+
+fn paint_person(canvas: &mut Canvas, cell: u16, jacket: [u8; 3], hair: [u8; 3]) {
+    canvas.cell(cell, |x, y| {
         if ellipse(x, y, 16, 17, 6, 11) {
             if ellipse(x, y, 16, 14, 4, 4) {
-                [60, 38, 28, 255]
+                shade(hair, 0)
             } else if ellipse(x, y, 16, 12, 2, 2) {
                 [236, 188, 150, 255]
             } else {
-                [232, 120, 40, 255]
+                shade(jacket, 0)
             }
         } else if ellipse(x, y, 16, 17, 8, 10) && y < 13 {
             [236, 188, 150, 255]
         } else if ellipse(x, y, 16, 17, 9, 6) {
-            [190, 90, 30, 255]
+            shade(jacket, -42)
+        } else {
+            [0; 4]
+        }
+    });
+}
+
+/// Black and white cruisers, each with its lightbar dark, red-lit or blue-lit.
+fn paint_police(canvas: &mut Canvas) {
+    for frame in 0..3u16 {
+        let cell = art::POLICE + frame;
+        paint_car(canvas, cell, [28, 30, 38], [236, 236, 232], false);
+        for y in 15..18 {
+            for x in 10..22 {
+                let left = x < 16;
+                let lit = (frame == 1 && left) || (frame == 2 && !left);
+                let colour = match (left, lit) {
+                    (true, true) => [255, 40, 40, 255],
+                    (false, true) => [60, 120, 255, 255],
+                    (true, false) => [110, 24, 28, 255],
+                    (false, false) => [26, 44, 110, 255],
+                };
+                canvas.put(cell, x, y, colour);
+            }
+        }
+        for y in [4u32, 27] {
+            for x in 12..20 {
+                canvas.put(cell, x, y, [236, 236, 232, 255]);
+            }
+        }
+    }
+}
+
+/// A pedestrian flat on the ground, arms out, in a grey coat.
+fn paint_downed(canvas: &mut Canvas) {
+    canvas.cell(art::DOWNED, |x, y| {
+        if ellipse(x, y, 13, 16, 3, 3) {
+            [236, 188, 150, 255]
+        } else if ellipse(x, y, 19, 16, 7, 4) || ellipse(x, y, 18, 16, 2, 10) {
+            [120, 120, 128, 255]
+        } else if ellipse(x, y, 17, 19, 12, 7) {
+            [120, 22, 26, 150]
         } else {
             [0; 4]
         }
@@ -335,6 +399,13 @@ pub fn atlas() -> Atlas {
     );
     paint_car(&mut canvas, art::TAXI, [240, 196, 40], [248, 214, 90], true);
     paint_taxi_details(&mut canvas, art::TAXI);
-    paint_player(&mut canvas);
+    paint_police(&mut canvas);
+    paint_person(&mut canvas, art::PLAYER, [232, 120, 40], [60, 38, 28]);
+    let jackets = [[64, 170, 96], [70, 112, 222], [168, 72, 186]];
+    let hair = [[30, 24, 20], [150, 110, 60], [90, 60, 40]];
+    for (i, jacket) in jackets.into_iter().enumerate() {
+        paint_person(&mut canvas, art::PED + i as u16, jacket, hair[i]);
+    }
+    paint_downed(&mut canvas);
     Atlas::new(size, [COLUMNS, ROWS], canvas.rgba)
 }

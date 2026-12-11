@@ -6,6 +6,9 @@ pub mod car;
 pub mod city;
 pub mod intent;
 pub mod look;
+pub mod ped;
+pub mod police;
+pub mod traffic;
 
 use car::Car;
 use exact_game_core::math::{atan2, Pose, Quat, Vec2, Vec3};
@@ -13,11 +16,14 @@ use exact_game_core::*;
 use exact_game_tiles::Layer;
 use exact_game_web::{Renderer, WebGame};
 pub use intent::{bindings, Intent, Touch, Zone};
+use ped::{Gait, Ped};
+use police::Heat;
+use traffic::{Ai, Chase, Role, Sense};
 
 /// The game's identity, which a save carries and a load checks: change `logic` when a change
 /// to the rules makes an older save mean something else.
 pub const IDENTITY: Identity = Identity {
-    logic: 0x686f_7477_6972_0001,
+    logic: 0x686f_7477_6972_0002,
     content: 0,
 };
 
@@ -49,17 +55,21 @@ pub struct Player {
     pub speed: f32,
 }
 
-/// What the page's readout shows: speed in tenths of a tile a second, and what the
-/// player is in: 0 on foot, else 1 coupe, 2 sedan, 3 taxi.
+/// What the page's readout shows: speed in tenths of a tile a second; what the player is
+/// in: 0 on foot, else 1 coupe, 2 sedan, 3 taxi, 4 police cruiser; the stars, the score,
+/// and whether the BUSTED banner is up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
 pub struct Readout {
     pub speed: u32,
     pub mode: u8,
+    pub wanted: u8,
+    pub score: u32,
+    pub busted: bool,
 }
 
 components! {
-    saved: [Player, Car],
-    resources: [Touch],
+    saved: [Player, Car, Ai, Ped],
+    resources: [Touch, Heat],
 }
 
 pub fn pose(pos: Vec2, heading: f32) -> Pose {
@@ -72,12 +82,58 @@ pub fn pose(pos: Vec2, heading: f32) -> Pose {
 
 /// Where the player starts, on a sidewalk beside the first parked cars.
 pub const SPAWN: Vec2 = Vec2::new(20.5, 14.0);
-/// Model, position and heading of each parked car: coupe, sedan, taxi.
+/// Model, position and heading of each parked car: coupe, sedan, taxi, all at the curb.
 const PARKED: [(u8, Vec2, f32); 3] = [
     (0, Vec2::new(22.5, 12.0), 0.0),
     (1, Vec2::new(22.5, 7.0), 0.0),
-    (2, Vec2::new(24.5, 10.0), core::f32::consts::PI),
+    (2, Vec2::new(25.5, 10.0), 0.0),
 ];
+/// Where a busted player is let go: the precinct's sidewalk corner.
+pub const PRECINCT: Vec2 = Vec2::new(47.0, 7.0);
+/// How many cars of traffic and how many cruisers the streets keep.
+pub const TRAFFIC: usize = 10;
+pub const COPS: usize = 3;
+/// How many pedestrians walk the sidewalks.
+pub const PEDS: u8 = 16;
+/// Lane speeds, tiles a second: traffic, a cruiser on patrol, a cruiser in pursuit.
+const CRUISE: f32 = 5.5;
+const PATROL: f32 = 6.0;
+const PURSUIT: f32 = 11.0;
+/// How fast a car must go to knock a pedestrian down.
+const KNOCK: f32 = 3.0;
+/// How near a cruiser must be to chase straight at the player rather than by the roads.
+const DIRECT: f32 = 9.0;
+/// A new car never appears nearer the player than this, and a left car vanishes past `FAR`.
+const APPEAR: f32 = 22.0;
+const FAR: f32 = 32.0;
+
+/// Mid-block lane spot `n` of the 48: road, segment, axis and way.
+fn lane_spot(n: u64) -> (Vec2, u8) {
+    let n = (n % 48) as u8;
+    let (road, segment) = (n % 4, (n / 4) % 3);
+    let (horizontal, back) = ((n / 12) % 2 == 1, n / 24 == 1);
+    let dir = match (horizontal, back) {
+        (false, false) => 0,
+        (true, false) => 1,
+        (false, true) => 2,
+        (true, true) => 3,
+    };
+    let mid = (city::road_centre(segment) + city::road_centre(segment + 1)) * 0.5;
+    let line = traffic::lane(dir, road);
+    let pos = if horizontal {
+        Vec2::new(mid, line)
+    } else {
+        Vec2::new(line, mid)
+    };
+    (pos, dir)
+}
+
+/// The lowest car id not in use.
+fn free_id(cars: &[(Entity, Car, Option<Ai>)]) -> u8 {
+    (0..ON_FOOT)
+        .find(|id| cars.iter().all(|(_, car, _)| car.id != *id))
+        .unwrap_or(ON_FOOT - 1)
+}
 
 pub struct TheGame;
 
@@ -99,6 +155,7 @@ impl Game for TheGame {
     fn setup(world: &mut World, _: &Args) {
         world.insert_resource(city::layer());
         world.insert_resource(Touch::default());
+        world.insert_resource(Heat::default());
         let player = Player {
             pos: SPAWN,
             facing: 0.0,
@@ -109,6 +166,29 @@ impl Game for TheGame {
         for (id, (model, pos, heading)) in PARKED.into_iter().enumerate() {
             let car = Car::new(model, id as u8, pos, heading);
             world.spawn((car, Transform(pose(pos, heading))));
+        }
+        let mut id = PARKED.len() as u8;
+        let mut n = 0u64;
+        while usize::from(id) < PARKED.len() + TRAFFIC + COPS {
+            let (pos, dir) = lane_spot(n * 7 + 3);
+            n += 1;
+            if (pos - SPAWN).length_squared() < 26.0 * 26.0 {
+                continue;
+            }
+            let traffic = usize::from(id) < PARKED.len() + TRAFFIC;
+            let (model, role) = if traffic {
+                (id % 3, Role::Traffic)
+            } else {
+                (car::POLICE, Role::Cop)
+            };
+            let heading = traffic::heading(dir);
+            let car = Car::new(model, id, pos, heading);
+            world.spawn((car, Ai::new(role, dir), Transform(pose(pos, heading))));
+            id += 1;
+        }
+        for i in 0..PEDS {
+            let ped = Ped::at_node((u16::from(i) * 7 % 36) as u8, i % 3);
+            world.spawn((ped, Transform(pose(ped.pos, 0.0))));
         }
     }
 
@@ -132,32 +212,89 @@ impl Game for TheGame {
 
 fn play(world: &mut World, intent: Intent) {
     let layer = world.resource::<Layer>().clone();
+    let mut heat = *world.resource::<Heat>();
     let (player_entity, mut player) = {
         let mut players = world.query::<&Player>();
         let (entity, player) = players.iter().next().expect("the player");
         (entity, *player)
     };
-    let mut cars: Vec<(Entity, Car)> = world
-        .query::<&Car>()
+    let mut cars: Vec<(Entity, Car, Option<Ai>)> = world
+        .query::<(&Car, Option<&Ai>)>()
         .iter()
-        .map(|(entity, car)| (entity, *car))
+        .map(|(entity, (car, ai))| (entity, *car, ai.copied()))
         .collect();
+    let before = cars.clone();
+    let mut peds: Vec<(Entity, Ped)> = world
+        .query::<&Ped>()
+        .iter()
+        .map(|(entity, ped)| (entity, *ped))
+        .collect();
+    let mut thrown: Vec<Ped> = Vec::new();
 
     if intent.act {
-        toggle(&mut player, &cars, &layer);
+        if let Some(ped) = toggle(&mut player, &mut cars, &layer, &mut heat) {
+            thrown.push(ped);
+        }
     }
-    for (_, car) in cars.iter_mut() {
-        let driver = (car.id == player.car).then_some(intent);
+
+    // Every computer driver decides from the same snapshot of the street.
+    let snapshot: Vec<Car> = cars.iter().map(|(_, car, _)| *car).collect();
+    let mut people: Vec<Vec2> = peds
+        .iter()
+        .filter(|(_, ped)| !ped.down())
+        .map(|(_, ped)| ped.pos)
+        .collect();
+    if player.car == ON_FOOT {
+        people.push(player.pos);
+    }
+    let sense = Sense {
+        cars: &snapshot,
+        people: &people,
+        layer: &layer,
+    };
+    let mut intents: Vec<Option<Intent>> = Vec::with_capacity(cars.len());
+    for (_, car, ai) in cars.iter_mut() {
+        let driver = match ai {
+            None => (car.id == player.car).then_some(intent),
+            Some(ai) => {
+                let pursuing = ai.role == Role::Cop && heat.wanted > 0;
+                let chase = pursuing.then(|| {
+                    let gap = player.pos - car.pos;
+                    let near = gap.length_squared() < DIRECT * DIRECT;
+                    Chase {
+                        target: player.pos,
+                        direct: near && traffic::clear_line(&layer, car.pos, player.pos),
+                    }
+                });
+                let cruise = match (ai.role, pursuing) {
+                    (Role::Traffic, _) => CRUISE,
+                    (Role::Cop, false) => PATROL,
+                    (Role::Cop, true) => PURSUIT,
+                };
+                let roll = world.roll(u64::from(car.id), "turn");
+                Some(traffic::drive(ai, car, &sense, cruise, chase, roll))
+            }
+        };
+        intents.push(driver);
+    }
+    for ((_, car, _), driver) in cars.iter_mut().zip(intents) {
         car::step(car, driver, &layer);
     }
     for i in 0..cars.len() {
-        let (before, after) = cars.split_at_mut(i + 1);
-        for (_, other) in after.iter_mut() {
-            car::bump(&mut before[i].1, other, &layer);
+        let (first, rest) = cars.split_at_mut(i + 1);
+        let a = &mut first[i];
+        for b in rest.iter_mut() {
+            let closing = (a.1.vel - b.1.vel).length_squared();
+            let touched = car::bump(&mut a.1, &mut b.1, &layer);
+            let cop = |ai: &Option<Ai>| ai.is_some_and(|ai| ai.role == Role::Cop);
+            let rammed = (a.1.id == player.car && cop(&b.2)) || (b.1.id == player.car && cop(&a.2));
+            if touched && rammed && closing > 16.0 {
+                heat.ram();
+            }
         }
     }
-    match cars.iter().find(|(_, car)| car.id == player.car) {
-        Some((_, car)) => {
+    match cars.iter().find(|(_, car, _)| car.id == player.car) {
+        Some((_, car, _)) => {
             player.pos = car.pos;
             player.facing = car.heading;
             player.speed = car.speed();
@@ -168,11 +305,122 @@ fn play(world: &mut World, intent: Intent) {
         }
     }
 
-    for (entity, car) in cars {
-        if *world.require::<Car>(entity) != car {
-            *world.require_mut::<Car>(entity) = car;
-            world.require_mut::<Transform>(entity).0 = pose(car.pos, car.heading);
+    // Pedestrians walk, dodge, and go down under a fast car.
+    let moved: Vec<Car> = cars.iter().map(|(_, car, _)| *car).collect();
+    let mut gone: Vec<Entity> = Vec::new();
+    for (entity, ped) in peds.iter_mut() {
+        let roll = world.roll(*entity, "ped");
+        if !ped::step(ped, &moved, &layer, roll) {
+            gone.push(*entity);
+            continue;
         }
+        if ped.down() {
+            continue;
+        }
+        for car in &moved {
+            if car.clearance(ped.pos) < 0.2 && car.speed() > KNOCK {
+                ped.gait = Gait::Down;
+                ped.timer = ped::DOWN_TICKS;
+                if car.id == player.car {
+                    heat.score += 100;
+                    heat.crime();
+                }
+                break;
+            }
+        }
+    }
+
+    // The law.
+    let mut nearest = f32::MAX;
+    let mut pinned = false;
+    for (_, car, ai) in &cars {
+        if ai.is_some_and(|ai| ai.role == Role::Cop) {
+            nearest = nearest.min((car.pos - player.pos).length_squared());
+            pinned |=
+                car.clearance(player.pos) < police::BUST_RANGE && player.speed < police::BUST_SPEED;
+        }
+    }
+    let nearest = if nearest == f32::MAX {
+        nearest
+    } else {
+        exact_game_core::math::sqrt(nearest)
+    };
+    if heat.step(nearest, pinned) {
+        player.car = ON_FOOT;
+        player.pos = PRECINCT;
+        player.speed = 0.0;
+    }
+
+    // Keep the streets stocked: a car appears out of sight; a left car out of sight goes.
+    let mut leaving: Vec<Entity> = Vec::new();
+    let mut fresh: Vec<(Car, Ai)> = Vec::new();
+    if world.tick().0 % 60 == 30 {
+        let far = |pos: Vec2, range: f32| (pos - player.pos).length_squared() > range * range;
+        for (entity, car, ai) in &cars {
+            let left = ai.is_none() && car.id != player.car && usize::from(car.id) >= PARKED.len();
+            if left && far(car.pos, FAR) {
+                leaving.push(*entity);
+            }
+        }
+        let count = |role: Role| {
+            cars.iter()
+                .filter(|(_, _, ai)| ai.is_some_and(|ai| ai.role == role))
+                .count()
+        };
+        let role = if count(Role::Cop) < COPS {
+            Some(Role::Cop)
+        } else if count(Role::Traffic) < TRAFFIC {
+            Some(Role::Traffic)
+        } else {
+            None
+        };
+        if let Some(role) = role {
+            let (pos, dir) = lane_spot(world.roll(0u64, "appear"));
+            let clear = cars.iter().all(|(_, car, _)| car.clearance(pos) > 2.5);
+            if clear && far(pos, APPEAR) {
+                let id = free_id(&cars);
+                let model = match role {
+                    Role::Cop => car::POLICE,
+                    Role::Traffic => id % 3,
+                };
+                fresh.push((
+                    Car::new(model, id, pos, traffic::heading(dir)),
+                    Ai::new(role, dir),
+                ));
+            }
+        }
+    }
+
+    if *world.resource::<Heat>() != heat {
+        *world.resource_mut::<Heat>() = heat;
+    }
+    for ((entity, car, ai), (_, was, had)) in cars.iter().zip(before.iter()) {
+        if *car != *was {
+            *world.require_mut::<Car>(*entity) = *car;
+            world.require_mut::<Transform>(*entity).0 = pose(car.pos, car.heading);
+        }
+        match (ai, had) {
+            (Some(ai), Some(had)) if ai != had => *world.require_mut::<Ai>(*entity) = *ai,
+            (None, Some(_)) => {
+                world.remove::<Ai>(*entity);
+            }
+            _ => {}
+        }
+    }
+    for (entity, ped) in &peds {
+        if *world.require::<Ped>(*entity) != *ped {
+            *world.require_mut::<Ped>(*entity) = *ped;
+            world.require_mut::<Transform>(*entity).0 = pose(ped.pos, ped.facing);
+        }
+    }
+    for entity in gone.into_iter().chain(leaving) {
+        world.despawn(entity);
+    }
+    for ped in thrown {
+        world.spawn((ped, Transform(pose(ped.pos, ped.facing))));
+    }
+    for (car, ai) in fresh {
+        world.spawn((car, ai, Transform(pose(car.pos, car.heading))));
     }
     if *world.require::<Player>(player_entity) != player {
         *world.require_mut::<Player>(player_entity) = player;
@@ -181,12 +429,14 @@ fn play(world: &mut World, intent: Intent) {
 }
 
 /// Whether a person's body fits at `at`: clear of buildings, trees, water and cars.
-fn fits(at: Vec2, cars: &[(Entity, Car)], layer: &Layer) -> bool {
+fn fits(at: Vec2, cars: &[(Entity, Car, Option<Ai>)], layer: &Layer) -> bool {
     !layer.overlap(at, Vec2::splat(BODY))
-        && cars.iter().all(|(_, car)| car.clearance(at) >= BODY + 0.02)
+        && cars
+            .iter()
+            .all(|(_, car, _)| car.clearance(at) >= BODY + 0.02)
 }
 
-fn walk(player: &mut Player, stick: Vec2, cars: &[(Entity, Car)], layer: &Layer) {
+fn walk(player: &mut Player, stick: Vec2, cars: &[(Entity, Car, Option<Ai>)], layer: &Layer) {
     let step = stick * (WALK * DT);
     for axis in [Vec2::X, Vec2::Y] {
         let moved = player.pos + axis * step.dot(axis);
@@ -199,42 +449,63 @@ fn walk(player: &mut Player, stick: Vec2, cars: &[(Entity, Car)], layer: &Layer)
     }
 }
 
-/// Gets into the nearest car in reach, or out of the one being driven onto the first free spot.
-fn toggle(player: &mut Player, cars: &[(Entity, Car)], layer: &Layer) {
+/// How slow a driven car must be to be jacked.
+const JACK_SPEED: f32 = 6.0;
+
+/// Gets into the nearest car in reach, pulling out its driver if it has one (a crime), or
+/// out of the one being driven onto the first free spot. Returns the thrown-out driver.
+fn toggle(
+    player: &mut Player,
+    cars: &mut [(Entity, Car, Option<Ai>)],
+    layer: &Layer,
+    heat: &mut Heat,
+) -> Option<Ped> {
     if player.car == ON_FOOT {
-        let mut nearest: Option<(f32, u8)> = None;
-        for (_, car) in cars {
+        let mut nearest: Option<(f32, usize)> = None;
+        for (i, (_, car, _)) in cars.iter().enumerate() {
             let gap = car.clearance(player.pos);
-            if gap <= REACH && nearest.is_none_or(|(best, _)| gap < best) {
-                nearest = Some((gap, car.id));
+            let slow = car.speed() < JACK_SPEED;
+            if gap <= REACH && slow && nearest.is_none_or(|(best, _)| gap < best) {
+                nearest = Some((gap, i));
             }
         }
-        if let Some((_, id)) = nearest {
-            player.car = id;
+        let (_, i) = nearest?;
+        let (_, car, ai) = &mut cars[i];
+        player.car = car.id;
+        let driver = ai.take()?;
+        heat.crime();
+        heat.score += 50;
+        if driver.role == Role::Cop {
+            heat.crime();
         }
-        return;
+        let side = car::right(car.heading);
+        let away = if (player.pos - car.pos).dot(side) > 0.0 {
+            -side
+        } else {
+            side
+        };
+        return Some(Ped::thrown(car.pos + away * 0.9, away, car.id % 3));
     }
-    let Some((_, car)) = cars.iter().find(|(_, car)| car.id == player.car) else {
-        return;
-    };
+    let (_, car, _) = *cars.iter().find(|(_, car, _)| car.id == player.car)?;
     let (side, ahead) = (car::right(car.heading), car::forward(car.heading));
     let spots = [-side, side, -ahead * 1.7, ahead * 1.7]
         .into_iter()
         .flat_map(|offset| [offset * 1.0, offset * 1.5])
         .map(|offset| car.pos + offset);
-    let others: Vec<(Entity, Car)> = cars
+    let others: Vec<(Entity, Car, Option<Ai>)> = cars
         .iter()
         .copied()
-        .filter(|(_, c)| c.id != car.id)
+        .filter(|(_, c, _)| c.id != car.id)
         .collect();
     for spot in spots {
         let clear = !layer.overlap(spot, Vec2::splat(BODY)) && car.clearance(spot) >= BODY + 0.02;
         if clear && fits(spot, &others, layer) {
             player.pos = spot;
             player.car = ON_FOOT;
-            return;
+            return None;
         }
     }
+    None
 }
 
 impl WebGame for TheGame {

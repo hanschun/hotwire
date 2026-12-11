@@ -328,16 +328,16 @@ pub fn drive() -> Scenario {
         .step(Step::press(Player(0), "act"))
         .step(Step::axis(Player(0), MOVE, [0.0, 1.0]))
         .step(Step::advance(100))
-        .expect(pin(0xf6ad91dd7eee4688, 0x0000000000000000))
+        .expect(pin(0xde49d163c63b76ff, 0x0000000000000000))
         .step(Step::axis(Player(0), MOVE, [1.0, 1.0]))
         .step(Step::hold(Player(0), "handbrake", 25))
         .step(Step::advance(40))
-        .expect(pin(0xed42062b21e6dd38, 0x0000000000000000))
+        .expect(pin(0xc9edeb0ea04f82f7, 0x0000000000000000))
         .step(Step::axis(Player(0), MOVE, [0.0, -1.0]))
         .step(Step::advance(80))
         .step(Step::axis(Player(0), MOVE, [0.0, 0.0]))
         .step(Step::press(Player(0), "act"))
-        .expect(pin(0xf7960d061e4dc929, 0x0000000000000000));
+        .expect(pin(0x51b657f31290a2c2, 0x0000000000000000));
     for step in tap(Player(0), 0, [500.0, 50.0]) {
         scenario = scenario.step(step);
     }
@@ -361,7 +361,7 @@ pub fn drive() -> Scenario {
             PointerPhase::Up,
             [160.0, 200.0],
         ))
-        .expect(pin(0x875ad90ffcb004ef, 0x0000000000000000))
+        .expect(pin(0x6a92cdaa08632602, 0x0000000000000000))
 }
 
 #[test]
@@ -416,4 +416,300 @@ fn seeded_standing_still_is_refused() {
         .step(Step::advance(30))
         .expect(when("walked", walked));
     assert!(!still.run::<TheGame>().passed(), "standing still walked");
+}
+
+// ---- Milestone 2: traffic, pedestrians and the law ----
+
+fn heat(read: &Read) -> hotwire::police::Heat {
+    *read.resource::<hotwire::police::Heat>()
+}
+
+fn drivers(read: &Read) -> Vec<(Car, hotwire::traffic::Ai)> {
+    let mut cars = read.query::<(&Car, Option<&hotwire::traffic::Ai>)>();
+    let found = cars
+        .iter()
+        .filter_map(|(_, (car, ai))| ai.map(|ai| (*car, *ai)))
+        .collect();
+    found
+}
+
+fn peds(read: &Read) -> Vec<hotwire::ped::Ped> {
+    let mut peds = read.query::<&hotwire::ped::Ped>();
+    let found = peds.iter().map(|(_, ped)| *ped).collect();
+    found
+}
+
+fn on_road(at: Vec2) -> bool {
+    use hotwire::city::road_centre;
+    use hotwire::traffic::road_at;
+    let near = |v: f32| (v - road_centre(road_at(v))).abs() < 2.0;
+    near(at.x) || near(at.y)
+}
+
+fn traffic_flows(read: &Read) -> ConditionValue {
+    let layer = read.resource::<Layer>();
+    let cars = drivers(read);
+    let walled = cars
+        .iter()
+        .filter(|(c, _)| hotwire::car::hits_wall(&layer, c.pos, c.heading))
+        .count();
+    let off_road = cars.iter().filter(|(c, _)| !on_road(c.pos)).count();
+    let turns: u32 = cars.iter().map(|(_, ai)| u32::from(ai.turns)).sum();
+    let speed: f32 = cars.iter().map(|(c, _)| c.speed()).sum::<f32>() / cars.len() as f32;
+    ConditionValue::new(
+        cars.len() >= 12 && walled == 0 && off_road == 0 && turns >= 4 && speed > 2.0,
+        format!(
+            "{} drivers, {walled} in walls, {off_road} off road, {turns} turns, mean speed {speed} {:?}",
+            cars.len(), cars.iter().take(5).map(|(c, a)| (c.pos, c.heading, c.speed(), a.dir, a.turn, a.stuck, a.reverse, a.ghost)).collect::<Vec<_>>()
+        ),
+    )
+}
+
+/// Cars between intersections keep to the right-hand lane of their road.
+fn in_lane(read: &Read) -> ConditionValue {
+    use hotwire::traffic::{lane, road_at};
+    let cars = drivers(read);
+    let mut checked = 0;
+    let mut out = 0;
+    for (c, ai) in &cars {
+        let vertical = ai.dir % 2 == 0;
+        let (across, along) = if vertical {
+            (c.pos.x, c.pos.y)
+        } else {
+            (c.pos.y, c.pos.x)
+        };
+        let mid_block = !on_road(if vertical {
+            Vec2::new(99.0, along)
+        } else {
+            Vec2::new(along, 99.0)
+        });
+        if mid_block && c.speed() > 2.0 {
+            checked += 1;
+            if (across - lane(ai.dir, road_at(across))).abs() > 0.45 {
+                out += 1;
+            }
+        }
+    }
+    ConditionValue::new(
+        checked >= 3 && out == 0,
+        format!("{out} of {checked} out of lane"),
+    )
+}
+
+fn stopped_beside(read: &Read) -> ConditionValue {
+    let p = person(read);
+    let near = drivers(read)
+        .into_iter()
+        .find(|(c, _)| c.clearance(p.pos) < 1.3 && c.speed() < 0.5);
+    let closest = drivers(read)
+        .into_iter()
+        .map(|(c, _)| (c.clearance(p.pos), c.speed(), c.pos))
+        .fold(
+            (f32::MAX, 0.0, Vec2::ZERO),
+            |a, b| if b.0 < a.0 { b } else { a },
+        );
+    ConditionValue::new(
+        near.is_some(),
+        format!("player at {:?}, closest driver {closest:?}", p.pos),
+    )
+}
+
+fn jacked(read: &Read) -> ConditionValue {
+    let p = person(read);
+    let h = heat(read);
+    let thrown = peds(read).iter().filter(|ped| ped.temp).count();
+    let still_driven = drivers(read).iter().any(|(c, _)| c.id == p.car);
+    ConditionValue::new(
+        p.car != ON_FOOT && !still_driven && h.wanted >= 1 && h.score >= 50 && thrown == 1,
+        format!(
+            "car {} wanted {} score {} thrown {thrown}",
+            p.car, h.wanted, h.score
+        ),
+    )
+}
+
+fn thrown_flees(read: &Read) -> ConditionValue {
+    let p = person(read);
+    let ped = peds(read).into_iter().find(|ped| ped.temp);
+    ConditionValue::new(
+        ped.is_some_and(|ped| (ped.pos - p.pos).length() > 1.8),
+        format!("{:?} from {:?}", ped.map(|ped| ped.pos), p.pos),
+    )
+}
+
+fn pursued(read: &Read) -> ConditionValue {
+    let p = person(read);
+    let cops: Vec<f32> = drivers(read)
+        .iter()
+        .filter(|(_, ai)| ai.role == hotwire::traffic::Role::Cop)
+        .map(|(c, _)| (c.pos - p.pos).length())
+        .collect();
+    let nearest = cops.iter().copied().fold(f32::MAX, f32::min);
+    ConditionValue::new(
+        heat(read).wanted > 0 && nearest < 6.0,
+        format!("nearest cop {nearest}"),
+    )
+}
+
+fn busted(read: &Read) -> ConditionValue {
+    let p = person(read);
+    let h = heat(read);
+    ConditionValue::new(
+        h.flash > 0
+            && h.wanted == 0
+            && p.car == ON_FOOT
+            && (p.pos - hotwire::PRECINCT).length() < 0.01,
+        format!("flash {} wanted {} at {:?}", h.flash, h.wanted, p.pos),
+    )
+}
+
+fn walkers_on_sidewalks(read: &Read) -> ConditionValue {
+    let layer = read.resource::<Layer>();
+    let all = peds(read);
+    let stuck = all
+        .iter()
+        .filter(|ped| layer.overlap(ped.pos, Vec2::splat(0.2)))
+        .count();
+    ConditionValue::new(
+        all.len() == 16 && stuck == 0,
+        format!("{} peds, {stuck} in walls", all.len()),
+    )
+}
+
+fn someone_crossing(read: &Read) -> ConditionValue {
+    let crossing = peds(read)
+        .iter()
+        .filter(|ped| !ped.down() && on_road(ped.pos))
+        .count();
+    ConditionValue::new(crossing > 0, format!("{crossing} on a crossing"))
+}
+
+/// Walks east off the curb into the northbound lane beside the start.
+fn into_the_lane(scenario: Scenario) -> Scenario {
+    scenario
+        .step(Step::axis(Player(0), MOVE, [1.0, 0.0]))
+        .step(Step::advance(67))
+        .step(Step::axis(Player(0), MOVE, [0.0, 0.0]))
+}
+
+/// A car of traffic stops for the player standing in its lane, who pulls its driver out.
+fn jack_traffic(scenario: Scenario) -> Scenario {
+    into_the_lane(scenario)
+        .step(Step::wait(
+            Condition::new("traffic stopped beside", stopped_beside),
+            3000,
+        ))
+        .step(Step::press(Player(0), "act"))
+        .expect(when("jacked", jacked))
+}
+
+#[test]
+fn traffic_keeps_its_lanes_and_turns_at_intersections() {
+    Scenario::new("traffic", start())
+        .step(Step::advance(300))
+        .expect(when("in lane", in_lane))
+        .step(Step::advance(600))
+        .expect(when("traffic flows", traffic_flows))
+        .expect(when("in lane", in_lane))
+        .run::<TheGame>()
+        .assert();
+}
+
+#[test]
+fn traffic_stops_for_the_player_and_its_driver_is_thrown_out() {
+    jack_traffic(Scenario::new("carjack traffic", start()))
+        .step(Step::advance(40))
+        .expect(when("thrown driver flees", thrown_flees))
+        .run::<TheGame>()
+        .assert();
+}
+
+#[test]
+fn pedestrians_walk_the_sidewalks_and_cross_at_the_zebras() {
+    Scenario::new("pedestrians", start())
+        .step(Step::advance(120))
+        .expect(when("on sidewalks", walkers_on_sidewalks))
+        .step(Step::wait(
+            Condition::new("someone crossing", someone_crossing),
+            1800,
+        ))
+        .step(Step::advance(300))
+        .expect(when("on sidewalks", walkers_on_sidewalks))
+        .run::<TheGame>()
+        .assert();
+}
+
+#[test]
+fn a_pedestrian_dodges_a_fast_car() {
+    use hotwire::ped::{self, Gait, Ped};
+    let layer = hotwire::city::layer();
+    let mut walker = Ped::at_node(0, 0);
+    let mut car = Car::new(0, 9, walker.pos - Vec2::new(0.0, 2.5), 0.0);
+    car.vel = Vec2::new(0.0, 9.0);
+    let start = walker.pos;
+    assert!(ped::step(&mut walker, &[car], &layer, 0));
+    assert_eq!(walker.gait, Gait::Flee);
+    for _ in 0..20 {
+        ped::step(&mut walker, &[car], &layer, 0);
+    }
+    let sideways = (walker.pos - start)
+        .dot(hotwire::car::right(car.heading))
+        .abs();
+    assert!(sideways > 0.8, "dodged only {sideways}");
+}
+
+#[test]
+fn a_wanted_player_left_standing_is_chased_down_and_busted() {
+    jack_traffic(Scenario::new("busted", start()))
+        .step(Step::press(Player(0), "act"))
+        .step(Step::wait(Condition::new("pursued", pursued), 2400))
+        .step(Step::wait(Condition::new("busted", busted), 900))
+        .run::<TheGame>()
+        .assert();
+}
+
+#[test]
+fn distance_from_the_cruisers_cools_the_wanted_level_and_closeness_does_not() {
+    use hotwire::police::{Heat, EVADE_TICKS};
+    let mut heat = Heat::default();
+    heat.crime();
+    heat.crime();
+    assert_eq!(heat.wanted, 2);
+    for _ in 0..EVADE_TICKS * 3 {
+        assert!(!heat.step(5.0, false));
+    }
+    assert_eq!(heat.wanted, 2, "a cruiser in range let the stars drop");
+    for _ in 0..EVADE_TICKS {
+        heat.step(30.0, false);
+    }
+    assert_eq!(heat.wanted, 1);
+    for _ in 0..EVADE_TICKS {
+        heat.step(30.0, false);
+    }
+    assert_eq!(heat.wanted, 0);
+}
+
+#[test]
+fn a_save_mid_chase_loads_back_and_replays_to_an_equal_world() {
+    jack_traffic(Scenario::new("save mid chase", start()))
+        .step(Step::axis(Player(0), MOVE, [0.0, 1.0]))
+        .step(Step::advance(90))
+        .step(Step::save_load())
+        .step(Step::advance(120))
+        .step(Step::rollback(20))
+        .step(Step::record_replay())
+        .run::<TheGame>()
+        .assert();
+}
+
+/// The check is seen to fail: nobody gets busted while still free to walk away unwanted.
+#[test]
+fn seeded_unwanted_bust_is_refused() {
+    let free = Scenario::new("never wanted", start())
+        .step(Step::advance(200))
+        .expect(when("busted", busted));
+    assert!(
+        !free.run::<TheGame>().passed(),
+        "an unwanted player was busted"
+    );
 }

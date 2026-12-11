@@ -1,9 +1,12 @@
 //! What is seen: the city's tiles, the cars, the person, a touch stick, and a camera that
 //! pulls back as the car speeds up.
 
-use crate::car::Car;
+use crate::car::{Car, POLICE};
 use crate::city::{self, art};
 use crate::intent::{Touch, Zone};
+use crate::ped::Ped;
+use crate::police::Heat;
+use crate::traffic::{Ai, Role};
 use crate::{pose, Player, Readout, ON_FOOT};
 use exact_game_2d::{Blend, Shape, Sprite, Sprites};
 use exact_game_camera::Follow;
@@ -35,17 +38,50 @@ pub fn present(read: &Read, present: &mut Present) {
         out.instance("city").look(TileLayer::new(&layer));
         out.look(Publish::new(READOUT, &readout(read)));
     });
-    present.each::<Car>(read, |_, car, out| {
+    present.each_always::<Car>(read, |entity, car, out| {
         out.look(
             Shape::rounded_box(Vec2::new(0.62, 1.05), 0.25, [0, 0, 0, 70])
                 .blend(Blend::Alpha)
                 .layer(1),
         );
+        let cop = read
+            .get::<Ai>(entity)
+            .is_some_and(|ai| ai.role == Role::Cop);
+        let cell = if car.model == POLICE {
+            let siren = if cop {
+                read.resource::<Heat>().siren(read.tick().0)
+            } else {
+                0
+            };
+            art::POLICE + siren
+        } else {
+            art::COUPE + u16::from(car.model)
+        };
         out.look(
-            Sprite::cell(art::COUPE + u16::from(car.model), Vec2::splat(2.0))
+            Sprite::cell(cell, Vec2::splat(2.0))
                 .blend(Blend::Alpha)
                 .layer(2),
         );
+    });
+    present.each::<Ped>(read, |_, ped, out| {
+        if ped.down() {
+            out.look(
+                Sprite::cell(art::DOWNED, Vec2::splat(1.2))
+                    .blend(Blend::Alpha)
+                    .layer(1),
+            );
+        } else {
+            out.look(
+                Shape::circle(0.32, [0, 0, 0, 60])
+                    .blend(Blend::Alpha)
+                    .layer(1),
+            );
+            out.look(
+                Sprite::cell(art::PED + u16::from(ped.jacket % 3), Vec2::splat(0.95))
+                    .blend(Blend::Alpha)
+                    .layer(3),
+            );
+        }
     });
     present.each::<Player>(read, |_, player, out| {
         if player.car == ON_FOOT {
@@ -71,9 +107,13 @@ fn readout(read: &Read) -> Readout {
     };
     let mut cars = read.query::<&Car>();
     let driven = cars.iter().find(|(_, car)| car.id == player.car);
+    let heat = *read.resource::<Heat>();
     Readout {
         speed: (player.speed * 10.0) as u32,
         mode: driven.map_or(0, |(_, car)| car.model + 1),
+        wanted: heat.wanted,
+        score: heat.score,
+        busted: heat.flash > 0,
     }
 }
 
