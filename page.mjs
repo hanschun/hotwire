@@ -9,11 +9,11 @@ export default {
   html: 'web/index.html',
   // The seed a page's world starts from: `SEED` in src/lib.rs, which the build holds this to.
   seed: 1,
-  shaders: 'tiles, sprites and shapes in fixture.wasm; the atlas is painted at startup',
+  shaders: 'tiles, sprites and shapes in fixture.wasm; sounds are synthesized in code and played by the mixer module; the atlas is painted at startup',
   start: options => ({ paused: !!options.paused }),
   // Names a delivery still holds until the engine's owners of them change. Each list only falls.
   namesHeld: {
     nightly: ['Args', 'Down', 'Entity', 'Entry', 'Layer', 'PagedMap', 'Pointer', 'Pose', 'Quat', 'Shape', 'Sprite', 'Stick', 'TileLayer', 'Vec2', 'Vec3'],
-    stable: ['Args', 'Cell', 'Down', 'Entity', 'Entry', 'Heat', 'Layer', 'PagedMap', 'Pointer', 'Pose', 'Quat', 'Shape', 'Sprite', 'Stick', 'TileLayer', 'Touch', 'Vec2', 'Vec3', 'WorldPose'],
+    stable: ['Args', 'Cell', 'Down', 'Entity', 'Entry', 'Heat', 'Layer', 'Mission', 'PagedMap', 'Pointer', 'Pose', 'Quat', 'Shape', 'Sprite', 'Stick', 'TileLayer', 'Touch', 'Vec2', 'Vec3', 'WorldPose'],
   },
 };

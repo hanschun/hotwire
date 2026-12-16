@@ -12,13 +12,17 @@ const DEAD: i32 = 10 * POINT;
 /// The offset that pushes the stick to its edge.
 const REACH: i32 = 70 * POINT;
 
-/// Right and ahead on the stick; `act` is true for the one tick of a press or tap.
+/// Right and ahead on the stick; `act` and `horn` are true for the one tick of a press or tap.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Intent {
     pub stick: Vec2,
     pub act: bool,
     pub handbrake: bool,
+    pub horn: bool,
 }
+
+/// A tap on the handbrake zone shorter than this many ticks sounds the horn.
+pub const TAP_TICKS: u16 = 12;
 
 /// Where a finger went down decides what it does for as long as it stays down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
@@ -29,7 +33,7 @@ pub enum Zone {
     Stick,
     /// Top right: a tap enters or leaves a car.
     Act,
-    /// Bottom right: held, the handbrake.
+    /// Bottom right: held, the handbrake; a quick tap, the horn.
     Handbrake,
 }
 
@@ -41,6 +45,8 @@ pub struct Touch {
     pub anchor_y: i32,
     pub x: i32,
     pub y: i32,
+    /// Ticks this finger has been down.
+    pub held: u16,
 }
 
 impl Touch {
@@ -71,7 +77,7 @@ fn clamp_unit(v: Vec2) -> Vec2 {
     }
 }
 
-/// Desktop: WASD and the arrows move, Space brakes hard, E or Enter acts.
+/// Desktop: WASD and the arrows move, Space brakes hard, E or Enter acts, H sounds the horn.
 pub fn bindings() -> Bindings {
     let mut bindings = Bindings::new();
     let axis = AxisConfig::new(0.0, 1.0).unwrap_or_else(|_| panic!("the unit axis is valid"));
@@ -83,7 +89,12 @@ pub fn bindings() -> Bindings {
             .bind_composite(Player(0), "move", keys, axis)
             .unwrap_or_else(|_| panic!("the move keys are distinct"));
     }
-    for (action, key) in [("handbrake", "Space"), ("act", "KeyE"), ("act", "Enter")] {
+    for (action, key) in [
+        ("handbrake", "Space"),
+        ("act", "KeyE"),
+        ("act", "Enter"),
+        ("horn", "KeyH"),
+    ] {
         bindings
             .bind_action(Player(0), action, key)
             .unwrap_or_else(|_| panic!("the action keys are distinct"));
@@ -98,6 +109,7 @@ pub fn bindings() -> Bindings {
 pub fn read(touch: &mut Touch, input: &Input) -> Intent {
     let player = input.player(Player(0));
     let mut act = player.pressed("act");
+    let mut horn = player.pressed("horn");
     for pointer in player.pointers() {
         let [x, y] = pointer.position;
         let [width, height] = pointer.view_size.map(|v| v as i32);
@@ -116,6 +128,7 @@ pub fn read(touch: &mut Touch, input: &Input) -> Intent {
                     anchor_y: y,
                     x,
                     y,
+                    held: 0,
                 };
             }
             PointerPhase::Move => {
@@ -124,15 +137,20 @@ pub fn read(touch: &mut Touch, input: &Input) -> Intent {
             }
             PointerPhase::Up => {
                 act |= touch.zone == Zone::Act;
+                horn |= touch.zone == Zone::Handbrake && touch.held < TAP_TICKS;
                 *touch = Touch::default();
             }
             PointerPhase::Cancel => *touch = Touch::default(),
         }
+    }
+    if touch.zone != Zone::Idle {
+        touch.held = touch.held.saturating_add(1);
     }
     let [x, y] = player.axis("move");
     Intent {
         stick: clamp_unit(Vec2::new(x, y) + touch.stick()),
         act,
         handbrake: player.held("handbrake") || touch.zone == Zone::Handbrake,
+        horn,
     }
 }

@@ -1,4 +1,5 @@
-// The browser check: a phone and a desktop each walk to the coupe, get in and drive it.
+// The browser check: a phone and a desktop each walk to the coupe, get in and drive it, and
+// each walks to the first payphone, answers it and reads the job in the HUD.
 //   cd <engine> && bun <hotwire>/web/check.mjs [--toolchain nightly|stable]
 // The engine is `engine/` beside this game, or `EXACT_ENGINE`.
 import assert from 'node:assert/strict';
@@ -62,6 +63,13 @@ async function open(browser, origin, options) {
   const page = await browser.newPage(options), errors = [];
   page.on('pageerror', error => errors.push(String(error)));
   page.on('console', message => message.type() === 'error' && errors.push(message.text()));
+  // Keep each AudioContext the page's sound makes, to read its state after the first gesture.
+  await page.addInitScript(() => {
+    const Real = window.AudioContext;
+    if (!Real) return;
+    window.__contexts = [];
+    window.AudioContext = class extends Real { constructor(...args) { super(...args); window.__contexts.push(this); } };
+  });
   await page.goto(`${origin}/index.html`);
   await page.waitForFunction(() => window.game);
   await page.evaluate(async () => { await window.game; });
@@ -127,7 +135,88 @@ async function desktop(browser, origin, profile) {
   }
 }
 
+/** Sound starts only after a gesture: before one there is no running context; after one, the page's context runs. */
+async function audioAfterGesture(page) {
+  await page.waitForFunction(() => (window.__contexts ?? []).some(c => c.state === 'running'), null, { timeout: 8000 }).catch(() => {});
+  return page.evaluate(() => (window.__contexts ?? []).map(c => c.state));
+}
+
+/** The job line once a phone is answered: the first call is always a Rush Drop, on the clock, inside the screen. */
+async function assertJob(page, size, label) {
+  try {
+    await page.waitForFunction(() => document.querySelector('#job').dataset.job === '1', null, { timeout: 8000 });
+  } catch (error) {
+    await mkdir(shots, { recursive: true });
+    await page.screenshot({ path: resolve(shots, `failed-${label}.png`) });
+    throw new Error(`${label}: no job after walking to the payphone; the job line reads ${JSON.stringify(await page.locator('#job').textContent())}; ${error.message}`);
+  }
+  const job = { name: await page.locator('#job-name').textContent(), goal: await page.locator('#job-goal').textContent(), time: await page.locator('#job-time').textContent(), multiplier: await page.locator('#multi').textContent() };
+  assert.equal(job.name, 'Rush Drop', `${label}: the job is ${job.name}`);
+  assert.match(job.time, /^\d+s$/, `${label}: the clock reads ${job.time}`);
+  assert.equal(job.multiplier, '\u00d71');
+  for (const id of ['#job', '#result']) assert.equal(await page.locator(id).evaluate(e => getComputedStyle(e).pointerEvents), 'none', `${id} takes touches`);
+  const box = await page.locator('#job').boundingBox();
+  assert(box.x >= 0 && box.y >= 0 && box.x + box.width <= size.width && box.y + box.height <= size.height, `${label}: the job line ${JSON.stringify(box)} is not inside the screen`);
+  return job;
+}
+
+/** On a phone: drag up the sidewalk, then left and a little down, sliding along the block's wall onto the payphone. */
+async function phonePayphone(browser, origin, profile) {
+  const { page, errors } = await open(browser, origin, PHONE);
+  try {
+    assert.equal(await page.locator('#job').textContent().then(t => t.includes('Ringing')), true, 'the phones are not ringing at the start');
+    const before = await page.evaluate(() => (window.__contexts ?? []).filter(c => c.state === 'running').length);
+    assert.equal(before, 0, 'sound ran before any gesture');
+    const cdp = await page.context().newCDPSession(page);
+    await finger(cdp, { x: 100, y: 600 }, { x: 100, y: 510 }, 1900);
+    await finger(cdp, { x: 150, y: 600 }, { x: 60, y: 645 }, 3200);
+    const job = await assertJob(page, PHONE.viewport, `phone ${profile}`);
+    job.audio = await audioAfterGesture(page);
+    assert(job.audio.includes('running'), `phone ${profile}: no running AudioContext after touches: ${JSON.stringify(job.audio)}`);
+    await mkdir(shots, { recursive: true });
+    await page.screenshot({ path: resolve(shots, `phone-job-${profile}.png`) });
+    assert.deepEqual(errors, [], 'the page logged errors');
+    return job;
+  } finally {
+    await page.close();
+  }
+}
+
+/** On a desktop: W up the sidewalk, then A and S together along the wall onto the payphone; M mutes and unmutes. */
+async function desktopPayphone(browser, origin, profile) {
+  const { page, errors } = await open(browser, origin, DESKTOP);
+  try {
+    await page.focus('canvas');
+    await page.keyboard.down('KeyW');
+    await wait(1900);
+    await page.keyboard.up('KeyW');
+    await page.keyboard.down('KeyA');
+    await page.keyboard.down('KeyS');
+    await wait(3400);
+    await page.keyboard.up('KeyS');
+    await page.keyboard.up('KeyA');
+    const job = await assertJob(page, DESKTOP.viewport, `desktop ${profile}`);
+    job.audio = await audioAfterGesture(page);
+    assert(job.audio.includes('running'), `desktop ${profile}: no running AudioContext after keys: ${JSON.stringify(job.audio)}`);
+    await page.keyboard.press('KeyM');
+    await page.waitForFunction(() => document.querySelector('#mute').getAttribute('aria-pressed') === 'true');
+    await page.keyboard.press('KeyM');
+    await page.waitForFunction(() => document.querySelector('#mute').getAttribute('aria-pressed') === 'false');
+    await mkdir(shots, { recursive: true });
+    await page.screenshot({ path: resolve(shots, `desktop-job-${profile}.png`) });
+    assert.deepEqual(errors, [], 'the page logged errors');
+    return { ...job, mute: 'toggled' };
+  } finally {
+    await page.close();
+  }
+}
+
 await checkPage(game, {
-  check: async (browser, origin, profile) => ({ phone: await phone(browser, origin, profile), desktop: await desktop(browser, origin, profile) }),
+  check: async (browser, origin, profile) => ({
+    phone: await phone(browser, origin, profile),
+    desktop: await desktop(browser, origin, profile),
+    phonePayphone: await phonePayphone(browser, origin, profile),
+    desktopPayphone: await desktopPayphone(browser, origin, profile),
+  }),
   summary: results => ({ results }),
 });

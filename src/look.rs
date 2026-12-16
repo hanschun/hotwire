@@ -1,14 +1,18 @@
 //! What is seen: the city's tiles, the cars, the person, a touch stick, and a camera that
 //! pulls back as the car speeds up.
+#![allow(clippy::manual_clamp)] // `f32::clamp` trips the engine's float guard; max/min is the same rule.
 
 use crate::car::{Car, POLICE};
 use crate::city::{self, art};
 use crate::intent::{Touch, Zone};
+use crate::mission::{Mission, Outcome, Phase, Phone};
 use crate::ped::Ped;
 use crate::police::Heat;
+use crate::sound;
 use crate::traffic::{Ai, Role};
 use crate::{pose, Player, Readout, ON_FOOT};
 use exact_game_2d::{Blend, Shape, Sprite, Sprites};
+use exact_game_audio::Voice;
 use exact_game_camera::Follow;
 use exact_game_core::math::{Vec2, Vec3};
 use exact_game_core::*;
@@ -37,6 +41,34 @@ pub fn present(read: &Read, present: &mut Present) {
         let layer = out.resource::<Layer>(read);
         out.instance("city").look(TileLayer::new(&layer));
         out.look(Publish::new(READOUT, &readout(read)));
+        // The cruisers' wail while the player is wanted, stepping between two pitches.
+        if read.resource::<Heat>().wanted > 0 {
+            let low = (read.tick().0 / 30) % 2 == 1;
+            out.instance("siren")
+                .look(
+                    Voice::new(sound::SIREN)
+                        .gain(0.14)
+                        .pitch(if low { 0.78 } else { 1.0 }),
+                );
+        }
+    });
+    present.each_always::<Phone>(read, |_, _, out| {
+        let mission = read.resource::<Mission>();
+        let frame = if mission.ringing() {
+            1 + ((read.tick().0 / 12) % 2) as u16
+        } else {
+            0
+        };
+        out.look(
+            Shape::circle(0.5, [0, 0, 0, 60])
+                .blend(Blend::Alpha)
+                .layer(1),
+        );
+        out.look(
+            Sprite::cell(art::PAYPHONE + frame, Vec2::splat(1.3))
+                .blend(Blend::Alpha)
+                .layer(2),
+        );
     });
     present.each_always::<Car>(read, |entity, car, out| {
         out.look(
@@ -95,6 +127,14 @@ pub fn present(read: &Read, present: &mut Present) {
                     .blend(Blend::Alpha)
                     .layer(3),
             );
+        } else {
+            // The engine's drone, rising with the car's speed.
+            let speed = player.speed.max(0.0).min(20.0);
+            out.look(
+                Voice::new(sound::HUM)
+                    .gain(0.18 + speed * 0.01)
+                    .pitch(0.7 + speed * 0.075),
+            );
         }
     });
 }
@@ -108,12 +148,30 @@ fn readout(read: &Read) -> Readout {
     let mut cars = read.query::<&Car>();
     let driven = cars.iter().find(|(_, car)| car.id == player.car);
     let heat = *read.resource::<Heat>();
+    let mission = *read.resource::<Mission>();
+    let active = mission.phase == Phase::Active;
+    let result = match (mission.banner > 0, mission.outcome) {
+        (true, Outcome::Passed) => 1,
+        (true, Outcome::Failed) => 2,
+        _ => 0,
+    };
     Readout {
         speed: (player.speed * 10.0) as u32,
         mode: driven.map_or(0, |(_, car)| car.model + 1),
         wanted: heat.wanted,
         score: heat.score,
         busted: heat.flash > 0,
+        multiplier: mission.multiplier,
+        job: if active { mission.kind.number() } else { 0 },
+        left: if active {
+            mission.timer.div_ceil(60)
+        } else {
+            0
+        },
+        hits: mission.hits,
+        ringing: mission.ringing(),
+        result,
+        paid: mission.paid,
     }
 }
 
@@ -130,6 +188,7 @@ pub fn view(read: &Read, view: &mut ViewTick) {
     if read.tick() <= Tick(1) {
         view.cut_camera();
     }
+    waypoint(read, view, player);
     let touch = *read.resource::<Touch>();
     if touch.zone == Zone::Stick {
         let knob = touch.stick() * RING;
@@ -147,6 +206,51 @@ pub fn view(read: &Read, view: &mut ViewTick) {
                     .layer(7),
             )
             .look(Place(pose(player.pos + knob, 0.0)));
+    }
+}
+
+/// The job's waypoint: a pulsing ring on the drop or the mark and, while it is far, an
+/// arrow at the edge of the view pointing the way.
+fn waypoint(read: &Read, view: &mut ViewTick, player: Player) {
+    let Some(goal) = read.resource::<Mission>().waypoint() else {
+        return;
+    };
+    let pulse = ((read.tick().0 % 40) as f32) / 40.0;
+    let gold = [255, 206, 60, 220];
+    view.instance("waypoint")
+        .look(
+            Shape::ring(1.1 + pulse * 0.5, 0.16, gold)
+                .blend(Blend::Alpha)
+                .layer(5),
+        )
+        .look(Place(pose(goal, 0.0)));
+    view.instance("waypoint-dot")
+        .look(Shape::circle(0.22, gold).blend(Blend::Alpha).layer(5))
+        .look(Place(pose(goal, 0.0)));
+    let gap = goal - player.pos;
+    let far = exact_game_core::math::sqrt(gap.length_squared());
+    // Just inside the view's shorter half, which widens as the camera pulls back.
+    let reach =
+        ((BASE_HEIGHT + player.speed * ZOOM_PER_SPEED).min(MAX_HEIGHT) * 0.5 - 1.6).max(2.0);
+    if far <= reach + 1.0 {
+        return;
+    }
+    let way = gap / far;
+    let side = Vec2::new(-way.y, way.x);
+    let tip = player.pos + way * reach;
+    let tail = tip - way * 1.5;
+    let stroke = |to: Vec2| {
+        Shape::line(to, 0.24, [255, 206, 60, 235])
+            .blend(Blend::Alpha)
+            .layer(8)
+    };
+    view.instance("arrow-shaft")
+        .look(stroke(tip - tail))
+        .look(Place(pose(tail, 0.0)));
+    for (name, wing) in [("arrow-left", side), ("arrow-right", -side)] {
+        view.instance(name)
+            .look(stroke((wing - way) * 0.7))
+            .look(Place(pose(tip, 0.0)));
     }
 }
 

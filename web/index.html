@@ -20,12 +20,21 @@ canvas{display:block;position:fixed;inset:0;width:100vw;height:100vh;height:100d
 #stars{font-size:clamp(18px,4.6vw,24px);letter-spacing:2px;line-height:1;color:rgba(255,255,255,.25)}#stars i{font-style:normal;color:#ffc94a}#stars.hot i{color:#ff5a4a}#score{font-size:13px;color:#fff}
 #busted{position:fixed;left:50%;top:38%;transform:translate(-50%,-50%);display:none;padding:10px 22px;border-radius:12px;background:rgba(150,16,24,.85);color:#fff;font:900 clamp(28px,9vw,56px)/1 system-ui;letter-spacing:.12em;pointer-events:none;text-shadow:0 2px 4px #000}
 #busted.on{display:block}
+#multi{margin-left:6px;padding:1px 6px;border-radius:6px;background:#ffd166;color:#1a1d24;font-size:12px;font-weight:800}#multi.up{background:#ff9f1c}
+#job{position:fixed;top:calc(max(12px,env(safe-area-inset-top)) + 58px);left:50%;transform:translateX(-50%);max-width:calc(100vw - 24px);box-sizing:border-box;display:none;align-items:baseline;gap:8px;padding:6px 12px;border-radius:10px;background:rgba(16,20,28,.7);color:#fff;pointer-events:none;white-space:nowrap;font-variant-numeric:tabular-nums;text-shadow:0 1px 2px #000}
+#job.on{display:flex}#job b{color:#ffce3c;letter-spacing:.06em;text-transform:uppercase;font-size:13px}#job span{font-size:13px;overflow:hidden;text-overflow:ellipsis}#job i{font-style:normal;font-size:15px;font-weight:800}#job i.low{color:#ff5a4a}
+#result{position:fixed;left:50%;top:30%;transform:translate(-50%,-50%);display:none;padding:10px 20px;border-radius:12px;color:#fff;text-align:center;font:900 clamp(22px,7vw,44px)/1.1 system-ui;letter-spacing:.08em;pointer-events:none;text-shadow:0 2px 4px #000}
+#result small{display:block;font-size:.45em;letter-spacing:.12em;margin-top:4px}#result.pass{display:block;background:rgba(24,120,60,.85)}#result.fail{display:block;background:rgba(150,16,24,.85)}
+#mute{position:fixed;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:40px;height:40px;border:0;border-radius:10px;background:rgba(16,20,28,.62);color:#fff;font-size:18px;line-height:40px;padding:0;cursor:pointer}
 </style>
-<canvas tabindex="0" aria-label="Hotwire: WASD or arrows move and steer, Space is the handbrake, E or Enter gets in or out of a car. On a touch screen drag on the left half to move, tap the top right to get in or out, hold the bottom right for the handbrake."></canvas>
-<div id="zones" aria-hidden="true"><div class="stick">Drag to move / drive</div><div class="act">Tap: in / out</div><div class="brake">Hold: handbrake</div></div>
-<div id="keys">WASD / arrows move &middot; Space handbrake &middot; E or Enter: get in / out</div>
+<canvas tabindex="0" aria-label="Hotwire: WASD or arrows move and steer, Space is the handbrake, E or Enter gets in or out of a car, H sounds the horn, M mutes. Walk onto a ringing payphone to take a job. On a touch screen drag on the left half to move, tap the top right to get in or out, hold the bottom right for the handbrake or tap it for the horn."></canvas>
+<div id="zones" aria-hidden="true"><div class="stick">Drag to move / drive</div><div class="act">Tap: in / out</div><div class="brake">Hold: handbrake<br>Tap: horn</div></div>
+<div id="keys">WASD / arrows move &middot; Space handbrake &middot; E or Enter: get in / out &middot; H horn &middot; M mute &middot; walk onto a ringing payphone for a job</div>
 <div id="hud" aria-live="off"><b id="speed">0</b><small>km/h</small><span id="mode">On foot</span></div>
-<div id="law" aria-live="off"><div id="stars"></div><div id="score">0</div></div>
+<div id="law" aria-live="off"><div id="stars"></div><div><span id="score">0</span><span id="multi">&times;1</span></div></div>
+<div id="job" aria-live="polite"><b id="job-name"></b><span id="job-goal"></span><i id="job-time"></i></div>
+<div id="result" aria-live="assertive"></div>
+<button id="mute" type="button" aria-label="Mute" aria-pressed="false">&#128266;</button>
 <div id="busted" aria-live="assertive">BUSTED</div>
 <div id="status" role="alert"></div>
 <script type="module">
@@ -38,7 +47,22 @@ const show = value => {
   speed.textContent = Math.round(value.speed * 1.2); mode.textContent = MODES[value.mode] ?? '';
   stars.innerHTML = '<i>' + '\u2605'.repeat(value.wanted) + '</i>' + '\u2606'.repeat(3 - value.wanted); stars.className = value.wanted >= 3 ? 'hot' : '';
   stars.dataset.wanted = value.wanted; score.textContent = value.score; busted.className = value.busted ? 'on' : '';
+  multi.textContent = '\u00d7' + value.multiplier; multi.className = value.multiplier > 1 ? 'up' : '';
+  // The job line: the job, what to do and its clock, or the ringing phones.
+  const goals = ['', 'Get any car to the drop', `Ram the marked car ${value.hits}/3`, 'Lose the cops'];
+  if (value.job) { jobName.textContent = JOBS[value.job]; jobGoal.textContent = goals[value.job]; jobTime.textContent = value.left + 's'; jobTime.className = value.left <= 10 ? 'low' : ''; }
+  else if (value.ringing) { jobName.textContent = '\u260e Ringing'; jobGoal.textContent = 'Walk onto a payphone'; jobTime.textContent = ''; }
+  job.className = value.job || value.ringing ? 'on' : ''; job.dataset.job = value.job;
+  result.className = ['', 'pass', 'fail'][value.result];
+  result.innerHTML = value.result === 1 ? `Job done<small>+${value.paid}</small>` : value.result === 2 ? 'Job failed<small>multiplier reset</small>' : '';
 };
+const JOBS = ['', 'Rush Drop', 'Scrap Job', 'Go Dark'], multi = document.querySelector('#multi'), job = document.querySelector('#job'), result = document.querySelector('#result');
+const jobName = document.querySelector('#job-name'), jobGoal = document.querySelector('#job-goal'), jobTime = document.querySelector('#job-time'), mute = document.querySelector('#mute');
+// Sound starts on the first touch or key, as the engine's page does; this only sets the level.
+let muted = false;
+const setMuted = async on => { muted = on; mute.innerHTML = on ? '&#128263;' : '&#128266;'; mute.setAttribute('aria-pressed', String(on)); await (await window.game).volume('master', on ? 0 : 1000); };
+mute.addEventListener('click', () => { setMuted(!muted); canvas.focus(); });
+addEventListener('keydown', event => { if (event.code === 'KeyM' && !event.repeat) setMuted(!muted); });
 window.game = open(canvas, { onPublish(name, value) { if (name === 'readout' && value) show(value); }, onError: message => { status.textContent = message; } })
   .then(game => { canvas.focus(); return game; })
   .catch(error => { status.textContent = String(error); throw error; });

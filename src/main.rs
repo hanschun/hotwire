@@ -10,7 +10,10 @@ fn main() -> std::process::ExitCode {
 
     let start = Start::new(IDENTITY, Args::default())
         .seed(SEED)
-        .producers(<TheGame as WebGame>::producers);
+        .producers(<TheGame as WebGame>::producers)
+        .consumer(|run, reader| {
+            exact_game_native_sound::consumer(&hotwire::sound::bank(), run, reader)
+        });
     run::<TheGame>(Options {
         title: "Hotwire",
         start,

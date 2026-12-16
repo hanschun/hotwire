@@ -6,16 +6,20 @@ pub mod car;
 pub mod city;
 pub mod intent;
 pub mod look;
+pub mod mission;
 pub mod ped;
 pub mod police;
+pub mod sound;
 pub mod traffic;
 
 use car::Car;
+use exact_game_audio::{self as audio, SoundId};
 use exact_game_core::math::{atan2, Pose, Quat, Vec2, Vec3};
 use exact_game_core::*;
 use exact_game_tiles::Layer;
 use exact_game_web::{Renderer, WebGame};
 pub use intent::{bindings, Intent, Touch, Zone};
+use mission::{Mission, Phase, Phone, Sight};
 use ped::{Gait, Ped};
 use police::Heat;
 use traffic::{Ai, Chase, Role, Sense};
@@ -23,7 +27,7 @@ use traffic::{Ai, Chase, Role, Sense};
 /// The game's identity, which a save carries and a load checks: change `logic` when a change
 /// to the rules makes an older save mean something else.
 pub const IDENTITY: Identity = Identity {
-    logic: 0x686f_7477_6972_0002,
+    logic: 0x686f_7477_6972_0003,
     content: 0,
 };
 
@@ -44,7 +48,7 @@ pub struct Args {
 }
 
 /// The actions the page's controls can press.
-pub const ACTIONS: [&str; 2] = ["act", "handbrake"];
+pub const ACTIONS: [&str; 3] = ["act", "handbrake", "horn"];
 
 /// The player: where, which way they face, the car they drive and how fast it goes.
 #[derive(Clone, Copy, Debug, PartialEq, Data)]
@@ -57,7 +61,9 @@ pub struct Player {
 
 /// What the page's readout shows: speed in tenths of a tile a second; what the player is
 /// in: 0 on foot, else 1 coupe, 2 sedan, 3 taxi, 4 police cruiser; the stars, the score,
-/// and whether the BUSTED banner is up.
+/// whether the BUSTED banner is up; the multiplier; the job (0 none, 1 Rush Drop, 2 Scrap
+/// Job, 3 Go Dark), its seconds left and rams landed; whether the phones ring; the last
+/// job's result while its banner shows (0 none, 1 done, 2 failed) and what it paid.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Data)]
 pub struct Readout {
     pub speed: u32,
@@ -65,11 +71,18 @@ pub struct Readout {
     pub wanted: u8,
     pub score: u32,
     pub busted: bool,
+    pub multiplier: u8,
+    pub job: u8,
+    pub left: u16,
+    pub hits: u8,
+    pub ringing: bool,
+    pub result: u8,
+    pub paid: u32,
 }
 
 components! {
-    saved: [Player, Car, Ai, Ped],
-    resources: [Touch, Heat],
+    saved: [Player, Car, Ai, Ped, Phone],
+    resources: [Touch, Heat, Mission],
 }
 
 pub fn pose(pos: Vec2, heading: f32) -> Pose {
@@ -146,6 +159,7 @@ impl Game for TheGame {
             .pause("paused")
             .list(list())
             .list(exact_game_2d::list())
+            .list(exact_game_audio::list())
             .list(exact_game_render_core::list())
             .list(exact_game_tiles::list())
             .list(publish::list())
@@ -156,6 +170,10 @@ impl Game for TheGame {
         world.insert_resource(city::layer());
         world.insert_resource(Touch::default());
         world.insert_resource(Heat::default());
+        world.insert_resource(Mission::default());
+        for (index, at) in mission::PHONES.into_iter().enumerate() {
+            world.spawn((Phone { index: index as u8 }, Transform(pose(at, 0.0))));
+        }
         let player = Player {
             pos: SPAWN,
             facing: 0.0,
@@ -213,6 +231,8 @@ impl Game for TheGame {
 fn play(world: &mut World, intent: Intent) {
     let layer = world.resource::<Layer>().clone();
     let mut heat = *world.resource::<Heat>();
+    let mut mission = *world.resource::<Mission>();
+    let mut heard: Vec<SoundId> = Vec::new();
     let (player_entity, mut player) = {
         let mut players = world.query::<&Player>();
         let (entity, player) = players.iter().next().expect("the player");
@@ -232,9 +252,12 @@ fn play(world: &mut World, intent: Intent) {
     let mut thrown: Vec<Ped> = Vec::new();
 
     if intent.act {
-        if let Some(ped) = toggle(&mut player, &mut cars, &layer, &mut heat) {
+        if let Some(ped) = toggle(&mut player, &mut cars, &layer, &mut heat, &mission) {
             thrown.push(ped);
         }
+    }
+    if intent.horn && player.car != ON_FOOT {
+        heard.push(sound::HORN);
     }
 
     // Every computer driver decides from the same snapshot of the street.
@@ -277,6 +300,12 @@ fn play(world: &mut World, intent: Intent) {
         };
         intents.push(driver);
     }
+    let pace = cars
+        .iter()
+        .find(|(_, car, _)| car.id == player.car)
+        .map(|(_, car, _)| car.speed());
+    let (mut crashed, mut struck) = (false, false);
+    let hunting = mission.phase == Phase::Active && mission.kind == mission::Kind::Wreck;
     for ((_, car, _), driver) in cars.iter_mut().zip(intents) {
         car::step(car, driver, &layer);
     }
@@ -291,6 +320,11 @@ fn play(world: &mut World, intent: Intent) {
             if touched && rammed && closing > 16.0 {
                 heat.ram();
             }
+            let mine = a.1.id == player.car || b.1.id == player.car;
+            crashed |= touched && mine && closing > 16.0;
+            let marked = (a.1.id == player.car && b.1.id == mission.target)
+                || (b.1.id == player.car && a.1.id == mission.target);
+            struck |= touched && hunting && marked && closing > mission::WRECK_CLOSING;
         }
     }
     match cars.iter().find(|(_, car, _)| car.id == player.car) {
@@ -298,11 +332,16 @@ fn play(world: &mut World, intent: Intent) {
             player.pos = car.pos;
             player.facing = car.heading;
             player.speed = car.speed();
+            crashed |= pace.is_some_and(|pace| pace - car.speed() > 3.5);
         }
         None => {
             player.speed = 0.0;
             walk(&mut player, intent.stick, &cars, &layer);
         }
+    }
+
+    if crashed {
+        heard.push(sound::CRASH);
     }
 
     // Pedestrians walk, dodge, and go down under a fast car.
@@ -322,8 +361,9 @@ fn play(world: &mut World, intent: Intent) {
                 ped.gait = Gait::Down;
                 ped.timer = ped::DOWN_TICKS;
                 if car.id == player.car {
-                    heat.score += 100;
+                    heat.score += mission.pay(100);
                     heat.crime();
+                    heard.push(sound::THUD);
                 }
                 break;
             }
@@ -345,11 +385,34 @@ fn play(world: &mut World, intent: Intent) {
     } else {
         exact_game_core::math::sqrt(nearest)
     };
-    if heat.step(nearest, pinned) {
+    let busted = heat.step(nearest, pinned);
+    if busted {
         player.car = ON_FOOT;
         player.pos = PRECINCT;
         player.speed = 0.0;
     }
+
+    // The payphones and the job running.
+    let traffic: Vec<(u8, Vec2)> = cars
+        .iter()
+        .filter(|(_, _, ai)| ai.is_some_and(|ai| ai.role == Role::Traffic))
+        .map(|(_, car, _)| (car.id, car.pos))
+        .collect();
+    let sight = Sight {
+        tick: world.tick().0,
+        player: player.pos,
+        on_foot: player.car == ON_FOOT,
+        driving: player.car != ON_FOOT,
+        target: cars
+            .iter()
+            .find(|(_, car, _)| car.id == mission.target)
+            .map(|(_, car, _)| car.pos),
+        rammed: struck,
+        busted,
+        traffic: &traffic,
+        roll: world.roll(u64::from(mission.jobs), "job"),
+    };
+    mission.step(&mut heat, &sight, &mut heard);
 
     // Keep the streets stocked: a car appears out of sight; a left car out of sight goes.
     let mut leaving: Vec<Entity> = Vec::new();
@@ -394,6 +457,9 @@ fn play(world: &mut World, intent: Intent) {
     if *world.resource::<Heat>() != heat {
         *world.resource_mut::<Heat>() = heat;
     }
+    if *world.resource::<Mission>() != mission {
+        *world.resource_mut::<Mission>() = mission;
+    }
     for ((entity, car, ai), (_, was, had)) in cars.iter().zip(before.iter()) {
         if *car != *was {
             *world.require_mut::<Car>(*entity) = *car;
@@ -425,6 +491,9 @@ fn play(world: &mut World, intent: Intent) {
     if *world.require::<Player>(player_entity) != player {
         *world.require_mut::<Player>(player_entity) = player;
         world.require_mut::<Transform>(player_entity).0 = pose(player.pos, player.facing);
+    }
+    for sound in heard {
+        audio::play(world, sound);
     }
 }
 
@@ -459,6 +528,7 @@ fn toggle(
     cars: &mut [(Entity, Car, Option<Ai>)],
     layer: &Layer,
     heat: &mut Heat,
+    mission: &Mission,
 ) -> Option<Ped> {
     if player.car == ON_FOOT {
         let mut nearest: Option<(f32, usize)> = None;
@@ -474,7 +544,7 @@ fn toggle(
         player.car = car.id;
         let driver = ai.take()?;
         heat.crime();
-        heat.score += 50;
+        heat.score += mission.pay(50);
         if driver.role == Role::Cop {
             heat.crime();
         }
@@ -524,3 +594,5 @@ exact_game_web::export!(TheGame);
 exact_game_web::export_bridge!();
 #[cfg(target_arch = "wasm32")]
 exact_game_web::export_devices!(bindings());
+#[cfg(target_arch = "wasm32")]
+exact_game_web_sound::export!(sound::bank());

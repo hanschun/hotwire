@@ -13,7 +13,10 @@ const MOVE: &str = "move";
 
 fn start() -> Start {
     Start::new(&Args::default(), SEED, IDENTITY)
-        .player(PlayerStart::new(Player(0), &["move", "act", "handbrake"]))
+        .player(PlayerStart::new(
+            Player(0),
+            &["move", "act", "handbrake", "horn"],
+        ))
         .view(ViewStart::new(0, 640.0, 360.0, 1.0))
 }
 
@@ -328,16 +331,16 @@ pub fn drive() -> Scenario {
         .step(Step::press(Player(0), "act"))
         .step(Step::axis(Player(0), MOVE, [0.0, 1.0]))
         .step(Step::advance(100))
-        .expect(pin(0xde49d163c63b76ff, 0x0000000000000000))
+        .expect(pin(0xcf4ef1cb59455033, 0xa21fd150a1f42253))
         .step(Step::axis(Player(0), MOVE, [1.0, 1.0]))
         .step(Step::hold(Player(0), "handbrake", 25))
         .step(Step::advance(40))
-        .expect(pin(0xc9edeb0ea04f82f7, 0x0000000000000000))
+        .expect(pin(0xd86c185cab00832b, 0xed59572a9e10508d))
         .step(Step::axis(Player(0), MOVE, [0.0, -1.0]))
         .step(Step::advance(80))
         .step(Step::axis(Player(0), MOVE, [0.0, 0.0]))
         .step(Step::press(Player(0), "act"))
-        .expect(pin(0x51b657f31290a2c2, 0x0000000000000000));
+        .expect(pin(0x1cb6b0cf0236376c, 0xf05ed1a156c9269d));
     for step in tap(Player(0), 0, [500.0, 50.0]) {
         scenario = scenario.step(step);
     }
@@ -361,7 +364,7 @@ pub fn drive() -> Scenario {
             PointerPhase::Up,
             [160.0, 200.0],
         ))
-        .expect(pin(0x6a92cdaa08632602, 0x0000000000000000))
+        .expect(pin(0x4cdd6e34ad7ad38c, 0xf05ed1a156c9269d))
 }
 
 #[test]
@@ -712,4 +715,240 @@ fn seeded_unwanted_bust_is_refused() {
         !free.run::<TheGame>().passed(),
         "an unwanted player was busted"
     );
+}
+
+// ---- Milestone 3: payphones, jobs and the multiplier ----
+
+use hotwire::mission::{self, Kind, Mission, Outcome, Phase, Sight};
+use hotwire::police::Heat;
+
+fn board(read: &Read) -> Mission {
+    *read.resource::<Mission>()
+}
+
+fn up_the_sidewalk(read: &Read) -> ConditionValue {
+    let p = person(read);
+    ConditionValue::new(p.pos.y > 20.3, format!("at {:?}", p.pos))
+}
+
+fn answered(read: &Read) -> ConditionValue {
+    let m = board(read);
+    ConditionValue::new(
+        m.phase == Phase::Active && m.jobs == 1 && m.kind == Kind::Delivery && m.timer > 0,
+        format!("{:?} {:?} at {:?}", m.phase, m.kind, person(read).pos),
+    )
+}
+
+fn phones(read: &Read) -> ConditionValue {
+    let mut phones = read.query::<&mission::Phone>();
+    let count = phones.iter().count();
+    let m = board(read);
+    ConditionValue::new(
+        count == mission::PHONES.len() && m.ringing() && m.multiplier == 1,
+        format!("{count} phones, {:?}", m.phase),
+    )
+}
+
+/// Walks north up the sidewalk from the start, then west to the first payphone.
+fn to_the_phone(scenario: Scenario) -> Scenario {
+    scenario
+        .expect(when("phones ring", phones))
+        .step(Step::axis(Player(0), MOVE, [0.0, 1.0]))
+        .step(Step::wait(
+            Condition::new("up the sidewalk", up_the_sidewalk),
+            200,
+        ))
+        .step(Step::axis(Player(0), MOVE, [-1.0, 0.0]))
+        .step(Step::wait(Condition::new("answered", answered), 240))
+        .step(Step::axis(Player(0), MOVE, [0.0, 0.0]))
+}
+
+#[test]
+fn walking_onto_a_ringing_payphone_answers_it() {
+    to_the_phone(Scenario::new("answer the payphone", start()))
+        .step(Step::advance(30))
+        .expect(when("answered", answered))
+        .run::<TheGame>()
+        .assert();
+}
+
+/// The check is seen to fail: a player who never walks to a phone never answers it.
+#[test]
+fn seeded_unanswered_phone_is_refused() {
+    let still = Scenario::new("never answered", start())
+        .step(Step::advance(240))
+        .expect(when("answered", answered));
+    assert!(!still.run::<TheGame>().passed(), "a phone answered itself");
+}
+
+const FAR: Vec2 = Vec2::new(30.0, 30.0);
+
+fn sight(player: Vec2, traffic: &[(u8, Vec2)]) -> Sight<'_> {
+    Sight {
+        tick: 1,
+        player,
+        on_foot: false,
+        driving: true,
+        target: traffic.first().map(|(_, at)| *at),
+        rammed: false,
+        busted: false,
+        traffic,
+        roll: 0,
+    }
+}
+
+/// Ticks a job with the same sight until it ends, at most `limit` ticks.
+fn run_out(board: &mut Mission, heat: &mut Heat, sight: &Sight, limit: u32) {
+    let mut heard = Vec::new();
+    for _ in 0..limit {
+        if board.phase != Phase::Active {
+            return;
+        }
+        board.step(heat, sight, &mut heard);
+    }
+}
+
+#[test]
+fn a_rush_drop_pays_when_a_car_reaches_the_drop_and_fails_when_the_clock_runs_out() {
+    let (mut board, mut heat) = (Mission::default(), Heat::default());
+    board.start(Kind::Delivery, 5, &mut heat, &sight(hotwire::SPAWN, &[]));
+    let goal = board.waypoint().expect("a drop");
+    assert!(
+        (goal - hotwire::SPAWN).length() >= 18.0,
+        "the drop {goal:?} is next door"
+    );
+    let mut walking = sight(goal, &[]);
+    (walking.on_foot, walking.driving) = (true, false);
+    run_out(&mut board, &mut heat, &walking, 30);
+    assert_eq!(
+        board.phase,
+        Phase::Active,
+        "walking onto the drop delivered"
+    );
+    run_out(&mut board, &mut heat, &sight(goal, &[]), 2);
+    assert_eq!(
+        (board.outcome, heat.score, board.multiplier),
+        (Outcome::Passed, 1000, 2)
+    );
+
+    let (mut board, mut heat) = (Mission::default(), Heat::default());
+    board.start(Kind::Delivery, 5, &mut heat, &sight(hotwire::SPAWN, &[]));
+    let timer = u32::from(board.timer);
+    run_out(&mut board, &mut heat, &sight(FAR, &[]), timer + 1);
+    assert_eq!(
+        (board.outcome, heat.score, board.phase),
+        (Outcome::Failed, 0, Phase::Cooldown)
+    );
+}
+
+#[test]
+fn a_scrap_job_pays_after_three_rams_and_fails_when_the_mark_gets_away() {
+    let mark = [(7u8, Vec2::new(22.0, 40.0))];
+    let (mut board, mut heat) = (Mission::default(), Heat::default());
+    board.start(Kind::Wreck, 0, &mut heat, &sight(FAR, &mark));
+    assert_eq!((board.target, board.waypoint()), (7, Some(mark[0].1)));
+    let mut ram = sight(FAR, &mark);
+    ram.rammed = true;
+    let mut heard = Vec::new();
+    for hit in 1..=mission::WRECK_HITS {
+        board.step(&mut heat, &ram, &mut heard);
+        board.step(&mut heat, &ram, &mut heard);
+        assert_eq!(
+            board.hits,
+            hit.min(mission::WRECK_HITS),
+            "one ram counted twice"
+        );
+        run_out(&mut board, &mut heat, &sight(FAR, &mark), 40);
+    }
+    assert_eq!((board.outcome, heat.score), (Outcome::Passed, 1500));
+    assert!(heard.contains(&hotwire::sound::PASS) && heard.contains(&hotwire::sound::BONUS));
+
+    let (mut board, mut heat) = (Mission::default(), Heat::default());
+    board.start(Kind::Wreck, 0, &mut heat, &sight(FAR, &mark));
+    run_out(
+        &mut board,
+        &mut heat,
+        &sight(FAR, &mark),
+        u32::from(mission::WRECK_SECONDS) * 60 + 1,
+    );
+    assert_eq!(board.outcome, Outcome::Failed, "the clock ran out");
+
+    let (mut board, mut heat) = (Mission::default(), Heat::default());
+    board.start(Kind::Wreck, 0, &mut heat, &sight(FAR, &mark));
+    let mut gone = sight(FAR, &mark);
+    gone.target = None;
+    run_out(&mut board, &mut heat, &gone, 2);
+    assert_eq!(
+        board.outcome,
+        Outcome::Failed,
+        "the mark left and the job ran on"
+    );
+}
+
+#[test]
+fn go_dark_starts_at_two_stars_pays_at_none_and_fails_on_the_clock_or_a_bust() {
+    let (mut board, mut heat) = (Mission::default(), Heat::default());
+    board.start(Kind::LoseHeat, 0, &mut heat, &sight(FAR, &[]));
+    assert_eq!((heat.wanted, board.waypoint()), (2, None));
+    run_out(&mut board, &mut heat, &sight(FAR, &[]), 60);
+    assert_eq!(board.phase, Phase::Active, "it paid while still wanted");
+    heat.wanted = 0;
+    run_out(&mut board, &mut heat, &sight(FAR, &[]), 2);
+    assert_eq!((board.outcome, heat.score), (Outcome::Passed, 1200));
+
+    let (mut board, mut heat) = (Mission::default(), Heat::default());
+    board.start(Kind::LoseHeat, 0, &mut heat, &sight(FAR, &[]));
+    run_out(
+        &mut board,
+        &mut heat,
+        &sight(FAR, &[]),
+        u32::from(mission::DARK_SECONDS) * 60 + 1,
+    );
+    assert_eq!(board.outcome, Outcome::Failed);
+
+    let (mut board, mut heat) = (Mission::default(), Heat::default());
+    board.multiplier = 4;
+    board.start(Kind::LoseHeat, 0, &mut heat, &sight(FAR, &[]));
+    let mut bust = sight(FAR, &[]);
+    bust.busted = true;
+    run_out(&mut board, &mut heat, &bust, 1);
+    assert_eq!((board.outcome, board.multiplier), (Outcome::Failed, 1));
+}
+
+#[test]
+fn the_multiplier_climbs_per_job_to_five_scales_the_pay_and_resets_on_a_bust() {
+    let (mut board, mut heat) = (Mission::default(), Heat::default());
+    assert_eq!((board.multiplier, board.pay(100)), (1, 100));
+    let mut paid = Vec::new();
+    for _ in 0..6 {
+        board.start(Kind::LoseHeat, 0, &mut heat, &sight(FAR, &[]));
+        heat.wanted = 0;
+        run_out(&mut board, &mut heat, &sight(FAR, &[]), 2);
+        paid.push(board.paid);
+    }
+    assert_eq!(paid, [1200, 2400, 3600, 4800, 6000, 6000]);
+    assert_eq!(
+        (board.multiplier, board.pay(100)),
+        (mission::MAX_MULTIPLIER, 500)
+    );
+    assert_eq!(heat.score, paid.iter().sum::<u32>());
+    // A bust between jobs drops it back too.
+    let mut bust = sight(FAR, &[]);
+    bust.busted = true;
+    board.step(&mut heat, &bust, &mut Vec::new());
+    assert_eq!(board.multiplier, 1);
+}
+
+#[test]
+fn the_phones_ring_again_after_the_cooldown() {
+    let (mut board, mut heat) = (Mission::default(), Heat::default());
+    board.start(Kind::LoseHeat, 0, &mut heat, &sight(FAR, &[]));
+    heat.wanted = 0;
+    run_out(&mut board, &mut heat, &sight(FAR, &[]), 2);
+    assert_eq!(board.phase, Phase::Cooldown);
+    let mut heard = Vec::new();
+    for _ in 0..mission::COOLDOWN_TICKS {
+        board.step(&mut heat, &sight(FAR, &[]), &mut heard);
+    }
+    assert!(board.ringing(), "still quiet: {:?}", board.phase);
 }

@@ -246,6 +246,7 @@ fn steer_to(car: &Car, target: Vec2, want: f32) -> Intent {
         stick: Vec2::new(-(diff * 2.5).max(-1.0).min(1.0), throttle),
         act: false,
         handbrake: false,
+        horn: false,
     }
 }
 
@@ -290,6 +291,7 @@ pub fn drive(
             stick: Vec2::new(0.6, -0.8),
             act: false,
             handbrake: false,
+            horn: false,
         };
     }
     let mut want = cruise;

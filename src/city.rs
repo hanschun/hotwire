@@ -14,7 +14,7 @@ const BLOCK: i32 = PERIOD - ROAD;
 
 const CELL_PX: u32 = 32;
 const COLUMNS: u32 = 8;
-const ROWS: u32 = 4;
+const ROWS: u32 = 5;
 
 /// Atlas cells. A tile's id is its cell plus one; sprites name cells directly.
 pub mod art {
@@ -40,6 +40,8 @@ pub mod art {
     /// Three pedestrians' jackets, and a pedestrian knocked down.
     pub const PED: u16 = 28;
     pub const DOWNED: u16 = 31;
+    /// A payphone booth from above, quiet, then its two ringing frames.
+    pub const PAYPHONE: u16 = 32;
 }
 
 /// Roads each way across the map.
@@ -312,6 +314,42 @@ fn paint_downed(canvas: &mut Canvas) {
     });
 }
 
+/// A payphone seen from above: a teal hood over a dark box, its handset on the hook, and
+/// while it rings (frames 1 and 2) the handset lifts and yellow sound arcs pulse out.
+fn paint_payphone(canvas: &mut Canvas) {
+    for frame in 0..3u16 {
+        let cell = art::PAYPHONE + frame;
+        canvas.cell(cell, |x, y| {
+            let hood = (9..23).contains(&x) && (8..24).contains(&y);
+            let rim = hood && (x == 9 || x == 22 || y == 8 || y == 23);
+            let panel = (12..20).contains(&x) && (11..17).contains(&y);
+            let lift = if frame == 0 { 0 } else { 1 };
+            let handset = (11..21).contains(&x) && (18 - lift..20 - lift).contains(&y);
+            let (dx, dy) = (x - 16, y - 16);
+            let d = dx * dx + dy * dy;
+            let arc = frame > 0 && dx.abs() > 8 && dy.abs() < 7;
+            let wave = if frame == 1 {
+                10 * 10..12 * 12
+            } else {
+                13 * 13..15 * 15
+            };
+            if arc && wave.contains(&d) {
+                [255, 214, 70, 255]
+            } else if rim {
+                [20, 70, 74, 255]
+            } else if handset {
+                [24, 24, 28, 255]
+            } else if panel {
+                [176, 196, 200, 255]
+            } else if hood {
+                shade([38, 140, 146], grain(cell, x, y, 4))
+            } else {
+                [0; 4]
+            }
+        });
+    }
+}
+
 /// The atlas of every tile and sprite, painted from code.
 pub fn atlas() -> Atlas {
     let size = [COLUMNS * CELL_PX, ROWS * CELL_PX];
@@ -407,5 +445,6 @@ pub fn atlas() -> Atlas {
         paint_person(&mut canvas, art::PED + i as u16, jacket, hair[i]);
     }
     paint_downed(&mut canvas);
+    paint_payphone(&mut canvas);
     Atlas::new(size, [COLUMNS, ROWS], canvas.rgba)
 }

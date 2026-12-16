@@ -5,11 +5,20 @@
       {
         "bytes": 8943,
         "for": "milestone 2: street traffic, pedestrians, police and the wanted HUD"
+      },
+      {
+        "bytes": 49972,
+        "for": "milestone 3: payphone jobs, multiplier, HUD and synthesized sound (mixer module, worklet and sound glue)"
       }
     ]
   },
   "hotwire-stable": {
     "total": 257342,
-    "grow": []
+    "grow": [
+      {
+        "bytes": 61720,
+        "for": "milestone 3: payphone jobs, multiplier, HUD and synthesized sound (mixer module, worklet and sound glue)"
+      }
+    ]
   }
 }
