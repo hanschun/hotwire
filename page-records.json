@@ -9,12 +9,7 @@
     ]
   },
   "hotwire-stable": {
-    "total": 248796,
-    "grow": [
-      {
-        "bytes": 9943,
-        "for": "milestone 2: street traffic, pedestrians, police and the wanted HUD"
-      }
-    ]
+    "total": 257342,
+    "grow": []
   }
 }

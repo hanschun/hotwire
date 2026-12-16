@@ -14,6 +14,6 @@ export default {
   // Names a delivery still holds until the engine's owners of them change. Each list only falls.
   namesHeld: {
     nightly: ['Args', 'Down', 'Entity', 'Entry', 'Layer', 'PagedMap', 'Pointer', 'Pose', 'Quat', 'Shape', 'Sprite', 'Stick', 'TileLayer', 'Vec2', 'Vec3'],
-    stable: ['Args', 'Axis', 'Cell', 'Down', 'Entity', 'Entry', 'Heat', 'Layer', 'PagedMap', 'Player', 'Pointer', 'Pose', 'Quat', 'Shape', 'Sprite', 'Stick', 'TileLayer', 'Touch', 'Vec2', 'Vec3', 'WorldPose'],
+    stable: ['Args', 'Cell', 'Down', 'Entity', 'Entry', 'Heat', 'Layer', 'PagedMap', 'Pointer', 'Pose', 'Quat', 'Shape', 'Sprite', 'Stick', 'TileLayer', 'Touch', 'Vec2', 'Vec3', 'WorldPose'],
   },
 };
